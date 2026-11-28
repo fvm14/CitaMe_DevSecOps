@@ -12,7 +12,7 @@
 
 Consultas útiles en el Discover de Wazuh:
 
-- Fuerza bruta: `rule.id: (100109 or 100110 or 100104)`
+- Fuerza bruta: `rule.id: (100110 or 100104)`
 - Accesos a citas ajenas: `rule.id: (100120 or 100121)`
 - Todo lo que hizo una cuenta: `data.account: "paciente.atacante@citame.lab"`
 - Todo lo que hizo una IP: `data.srcip: "192.168.56.1"`

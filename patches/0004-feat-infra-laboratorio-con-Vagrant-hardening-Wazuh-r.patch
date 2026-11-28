@@ -1,7 +1,7 @@
 From a944ad1b750f4863bf27e221d10d3e6b4622f793 Mon Sep 17 00:00:00 2001
 From: Grupo 03 SecOps <grupo03@example.com>
 Date: Sat, 28 Nov 2026 12:06:20 -0500
-Subject: [PATCH 4/5] feat(infra): laboratorio con Vagrant, hardening, Wazuh,
+Subject: [PATCH 04/16] feat(infra): laboratorio con Vagrant, hardening, Wazuh,
  reglas y simulacion de ataques
 
 - VM citame: Apache solo HTTPS, MySQL local con usuarios de permisos minimos, SSH con llaves, UFW, respaldos cifrados

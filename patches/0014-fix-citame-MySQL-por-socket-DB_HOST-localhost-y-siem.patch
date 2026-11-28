@@ -1,0 +1,71 @@
+From 43da63b286cbb99c5e1fcacb855a2ec7544ce88e Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 14:19:30 -0500
+Subject: [PATCH 14/16] fix(citame): MySQL por socket (DB_HOST=localhost) y
+ siembra segun tabla de usuarios
+
+skip_name_resolve hacia que 127.0.0.1 no coincidiera con las cuentas @localhost.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ .env.example                            |  4 ++--
+ infra/citame-server/deploy.sh           |  4 +++-
+ infra/citame-server/mysql/hardening.sql | 10 ++++++++++
+ 3 files changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/.env.example b/.env.example
+index 7b2c82c5..0af1e0ec 100644
+--- a/.env.example
++++ b/.env.example
+@@ -17,9 +17,9 @@ LOG_DEPRECATIONS_CHANNEL=null
+ # Archivo JSON de eventos de seguridad que lee el agente de Wazuh
+ SECURITY_LOG_PATH=/var/www/citame/storage/logs/security.log
+ 
+-# Usuario propio con permisos minimos (nunca root). Ver infra/citame-server/mysql-hardening.sql
++# Usuario propio con permisos minimos (nunca root). localhost = socket local (ver infra/citame-server/mysql/)
+ DB_CONNECTION=mysql
+-DB_HOST=127.0.0.1
++DB_HOST=localhost
+ DB_PORT=3306
+ DB_DATABASE=citame
+ DB_USERNAME=citame_app
+diff --git a/infra/citame-server/deploy.sh b/infra/citame-server/deploy.sh
+index 6fa04e79..cd52df65 100755
+--- a/infra/citame-server/deploy.sh
++++ b/infra/citame-server/deploy.sh
+@@ -72,7 +72,9 @@ chown www-data:www-data storage/logs/*.log && chmod 640 storage/logs/*.log
+ 
+ echo "[deploy] Migraciones con el usuario citame_migrator (el usuario de la app no puede alterar tablas)"
+ DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" php artisan migrate --force
+-if [[ "${FIRST_DEPLOY:-0}" == "1" ]]; then
++# Se siembra si la tabla de usuarios esta vacia (tambien cubre un primer despliegue interrumpido)
++USERS_COUNT="$(mysql --protocol=socket -uroot -N -e 'SELECT COUNT(*) FROM citame.users' 2>/dev/null || echo 0)"
++if [[ "${USERS_COUNT}" == "0" ]]; then
+   DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" \
+     SEED_ADMIN_PASSWORD="$SEED_ADMIN_PASSWORD" php artisan db:seed --force --class=Database\\Seeders\\UsersTableSeeder
+   DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" php artisan db:seed --force --class=Database\\Seeders\\SpecialtiesTableSeeder
+diff --git a/infra/citame-server/mysql/hardening.sql b/infra/citame-server/mysql/hardening.sql
+index 7291d353..d5c599c3 100644
+--- a/infra/citame-server/mysql/hardening.sql
++++ b/infra/citame-server/mysql/hardening.sql
+@@ -14,6 +14,16 @@ CREATE USER IF NOT EXISTS 'citame_migrator'@'localhost' IDENTIFIED BY '__DB_MIGR
+ ALTER USER 'citame_migrator'@'localhost' IDENTIFIED BY '__DB_MIGRATOR_PASSWORD__';
+ GRANT ALL PRIVILEGES ON citame.* TO 'citame_migrator'@'localhost';
+ 
++-- Con skip_name_resolve, una conexion TCP a 127.0.0.1 no coincide con 'localhost'.
++-- La app usa DB_HOST=localhost (socket), pero se crean tambien estas cuentas para
++-- herramientas que conecten por TCP local.
++CREATE USER IF NOT EXISTS 'citame_app'@'127.0.0.1' IDENTIFIED BY '__DB_APP_PASSWORD__';
++ALTER USER 'citame_app'@'127.0.0.1' IDENTIFIED BY '__DB_APP_PASSWORD__';
++GRANT SELECT, INSERT, UPDATE, DELETE ON citame.* TO 'citame_app'@'127.0.0.1';
++CREATE USER IF NOT EXISTS 'citame_migrator'@'127.0.0.1' IDENTIFIED BY '__DB_MIGRATOR_PASSWORD__';
++ALTER USER 'citame_migrator'@'127.0.0.1' IDENTIFIED BY '__DB_MIGRATOR_PASSWORD__';
++GRANT ALL PRIVILEGES ON citame.* TO 'citame_migrator'@'127.0.0.1';
++
+ -- Limpieza equivalente a mysql_secure_installation
+ DELETE FROM mysql.user WHERE User = '';
+ DELETE FROM mysql.user WHERE User = 'root' AND Host NOT IN ('localhost', '127.0.0.1', '::1');
+-- 
+2.43.0
+

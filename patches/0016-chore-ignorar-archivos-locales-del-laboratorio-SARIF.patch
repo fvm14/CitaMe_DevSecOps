@@ -1,0 +1,43 @@
+From f8d4dd6b3a777cde5244f6ec1f72e31db728e298 Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 14:53:03 -0500
+Subject: [PATCH 16/16] chore: ignorar archivos locales del laboratorio; SARIF
+ opcional en repos privados
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ .github/workflows/devsecops.yml | 2 ++
+ .gitignore                      | 6 ++++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/.github/workflows/devsecops.yml b/.github/workflows/devsecops.yml
+index 156c6090..f8a20737 100644
+--- a/.github/workflows/devsecops.yml
++++ b/.github/workflows/devsecops.yml
+@@ -77,6 +77,8 @@ jobs:
+           output: trivy.sarif
+       - name: Publicar resultados en GitHub Code Scanning
+         if: always()
++        # En repositorios privados sin GitHub Advanced Security este paso no esta disponible
++        continue-on-error: true
+         uses: github/codeql-action/upload-sarif@v3
+         with:
+           sarif_file: trivy.sarif
+diff --git a/.gitignore b/.gitignore
+index 702db09c..7c8c25a3 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -16,3 +16,9 @@ yarn-error.log
+ .phpunit.cache
+ /storage/logs/*.log
+ /build
++
++# Laboratorio local (nunca subir: llaves SSH de Vagrant, respaldos y salidas con contrasenas)
++.vagrant/
++backups/
++resultado-reglas.txt
++clave-wazuh.txt
+-- 
+2.43.0
+

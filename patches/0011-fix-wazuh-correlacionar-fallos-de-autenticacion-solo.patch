@@ -1,0 +1,64 @@
+From 58548bedc8cd4a09020aa541b1bed38b8997a762 Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 13:56:47 -0500
+Subject: [PATCH 11/16] fix(wazuh): correlacionar fallos de autenticacion solo
+ por grupo; prueba de trafico anormal
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ infra/wazuh-server/rules/citame_rules.xml | 10 ++++++----
+ infra/wazuh-server/tests/run-logtest.sh   |  2 ++
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/infra/wazuh-server/rules/citame_rules.xml b/infra/wazuh-server/rules/citame_rules.xml
+index 6d7ddeea..deffad3a 100644
+--- a/infra/wazuh-server/rules/citame_rules.xml
++++ b/infra/wazuh-server/rules/citame_rules.xml
+@@ -64,8 +64,10 @@
+   </rule>
+ 
+   <!-- Fuerza bruta: mas de 10 fallos desde la misma IP en 2 minutos -> respuesta activa -->
+-  <!-- Cuenta por grupo (no por regla) para incluir tambien los fallos que terminaron
+-       como alerta 100109; si no, el tercer fallo no se contaria y harian falta 11. -->
++  <!-- Las reglas de fallos de inicio de sesion se correlacionan por GRUPO y no por SID.
++       En Wazuh, si una regla es referenciada con if_matched_sid, sus eventos dejan de
++       guardarse en las listas de grupo; mezclar ambos mecanismos hace que se pierdan
++       eventos del conteo (verificado con wazuh-logtest en el laboratorio). -->
+   <rule id="100110" level="10" frequency="10" timeframe="120" ignore="60">
+     <if_matched_group>citame_auth_failure</if_matched_group>
+     <same_srcip />
+@@ -76,7 +78,7 @@
+ 
+   <!-- Varios fallos (3 en 5 minutos): base para detectar el ingreso sospechoso -->
+   <rule id="100109" level="6" frequency="3" timeframe="300" ignore="30">
+-    <if_matched_sid>100102</if_matched_sid>
++    <if_matched_group>citame_auth_failure</if_matched_group>
+     <same_srcip />
+     <description>CitaMe: varios inicios de sesion fallidos desde $(srcip).</description>
+     <mitre><id>T1110</id></mitre>
+@@ -95,7 +97,7 @@
+   <!-- Ingreso exitoso despues de varios fallos desde la misma IP -->
+   <rule id="100111" level="12" timeframe="600">
+     <if_sid>100101</if_sid>
+-    <if_matched_sid>100109</if_matched_sid>
++    <if_matched_group>citame_auth_failures</if_matched_group>
+     <same_srcip />
+     <description>CitaMe: ingreso sospechoso, $(account) entro desde $(srcip) despues de varios intentos fallidos. Revisar la cuenta (Playbook 1).</description>
+     <mitre><id>T1110</id><id>T1078</id></mitre>
+diff --git a/infra/wazuh-server/tests/run-logtest.sh b/infra/wazuh-server/tests/run-logtest.sh
+index 676c0cf4..6d420f7f 100755
+--- a/infra/wazuh-server/tests/run-logtest.sh
++++ b/infra/wazuh-server/tests/run-logtest.sh
+@@ -47,6 +47,8 @@ echo "Apache (reglas oficiales elevadas por CitaMe)"
+ check "inyeccion SQL en la URL"       100180 <<< '192.168.56.1 - - [28/Nov/2026:12:00:00 -0500] "GET /miscitas?id=1%27%20UNION%20SELECT%20password%20FROM%20users-- HTTP/1.1" 403 512 "-" "Mozilla/5.0"'
+ check "XSS en la URL"                 100180 <<< '192.168.56.1 - - [28/Nov/2026:12:00:01 -0500] "GET /login?q=%3Cscript%3Ealert(1)%3C/script%3E HTTP/1.1" 200 512 "-" "Mozilla/5.0"'
+ 
++check "trafico anormal (300 peticiones)" 100181 <<< "$(for i in $(seq 1 300); do echo "192.168.56.77 - - [28/Nov/2026:12:01:00 -0500] \"GET /login?r=$i HTTP/1.1\" 200 4512 \"-\" \"Mozilla/5.0\""; done)"
++
+ echo
+ echo "Resultado: ${pass} OK, ${fail} con falla"
+ [[ $fail -eq 0 ]]
+-- 
+2.43.0
+

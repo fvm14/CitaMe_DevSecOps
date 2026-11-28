@@ -1,0 +1,42 @@
+From 4ac856d0f6ddb10ed2d6b134fcbedb9191cddb54 Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 13:42:13 -0500
+Subject: [PATCH 10/16] fix(wazuh): la regla de fuerza bruta cuenta por grupo
+ para incluir el fallo que dispara 100109
+
+Detectado con run-logtest.sh en el laboratorio (17/18 OK).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ infra/wazuh-server/rules/citame_rules.xml | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/infra/wazuh-server/rules/citame_rules.xml b/infra/wazuh-server/rules/citame_rules.xml
+index bf8c34f0..6d7ddeea 100644
+--- a/infra/wazuh-server/rules/citame_rules.xml
++++ b/infra/wazuh-server/rules/citame_rules.xml
+@@ -64,8 +64,10 @@
+   </rule>
+ 
+   <!-- Fuerza bruta: mas de 10 fallos desde la misma IP en 2 minutos -> respuesta activa -->
++  <!-- Cuenta por grupo (no por regla) para incluir tambien los fallos que terminaron
++       como alerta 100109; si no, el tercer fallo no se contaria y harian falta 11. -->
+   <rule id="100110" level="10" frequency="10" timeframe="120" ignore="60">
+-    <if_matched_sid>100102</if_matched_sid>
++    <if_matched_group>citame_auth_failure</if_matched_group>
+     <same_srcip />
+     <description>CitaMe: fuerza bruta, $(srcip) acumula 10 inicios de sesion fallidos en 2 minutos. Se bloquea la direccion.</description>
+     <mitre><id>T1110.001</id></mitre>
+@@ -78,7 +80,7 @@
+     <same_srcip />
+     <description>CitaMe: varios inicios de sesion fallidos desde $(srcip).</description>
+     <mitre><id>T1110</id></mitre>
+-    <group>citame_auth_failures,</group>
++    <group>citame_auth_failure,citame_auth_failures,</group>
+   </rule>
+ 
+   <!-- Bloqueos repetidos de Laravel desde la misma IP -> respuesta activa -->
+-- 
+2.43.0
+

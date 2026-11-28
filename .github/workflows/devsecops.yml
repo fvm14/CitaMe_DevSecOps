@@ -1,0 +1,182 @@
+# Pipeline DevSecOps de CitaMe
+#
+#   secretos  ->  dependencias (SCA)  ->  pruebas  ->  SAST (SonarQube)  ->  DAST (ZAP)
+#
+# Cada etapa corresponde a un control de la propuesta:
+#   gitleaks        H6  secretos en el repositorio
+#   composer audit  H4  librerias PHP con fallas conocidas
+#   Trivy           H4/H6 vulnerabilidades, secretos y configuracion (IaC)
+#   PHPUnit         H1/H2/H3/H5 pruebas de seguridad como regresion
+#   SonarQube       revision de codigo antes de cada cambio
+#   ZAP baseline    revision dinamica de la aplicacion levantada
+#
+# Si una etapa bloqueante falla, el cambio no se puede fusionar (proteger la
+# rama main y marcar estos jobs como "required status checks").
+
+name: devsecops
+
+on:
+  push:
+    branches: [main, secops]
+  pull_request:
+  schedule:
+    # Revision semanal de dependencias aunque no haya cambios (lunes 07:13 Lima)
+    - cron: "13 12 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devsecops-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secretos (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks sobre todo el historial
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:latest \
+            detect --source /repo --config /repo/.gitleaks.toml \
+            --redact --report-format sarif --report-path /repo/gitleaks.sarif --exit-code 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gitleaks-report
+          path: gitleaks.sarif
+
+  sca:
+    name: Dependencias (composer audit + Trivy)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          tools: composer:v2
+          coverage: none
+      - name: composer validate
+        run: composer validate --strict
+      - name: composer audit (bloquea si hay advisories)
+        run: composer audit --locked --no-dev --format=table
+      - name: Trivy (vulnerabilidades, secretos, configuracion)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          trivy-config: trivy.yaml
+          format: sarif
+          output: trivy.sarif
+      - name: Publicar resultados en GitHub Code Scanning
+        if: always()
+        # En repositorios privados sin GitHub Advanced Security este paso no esta disponible
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
+      - name: SBOM CycloneDX (inventario de librerias)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: cyclonedx
+          output: sbom.cdx.json
+          exit-code: "0"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json
+
+  tests:
+    name: Pruebas de seguridad (PHPUnit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mbstring, pdo_sqlite, sqlite3, bcmath
+          coverage: pcov
+      - name: Instalar dependencias
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Sintaxis PHP
+        run: find app config routes database tests -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
+      - name: Ejecutar pruebas
+        run: |
+          mkdir -p build storage/logs
+          vendor/bin/phpunit --coverage-clover build/coverage.xml --log-junit build/junit.xml
+      - name: Verificar que la APP_KEY filtrada se detecta (H6)
+        run: |
+          APP_KEY='base64:SZ9GXm9sVMS2y1xRxzIk/F1xwJyY/ey5rFAECgQdZs0=' DB_CONNECTION=sqlite DB_DATABASE=:memory: \
+            php artisan security:check-config && exit 1 || echo "OK: la clave filtrada fue rechazada"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: build/
+
+  sast:
+    name: SAST (SonarQube)
+    runs-on: ubuntu-latest
+    needs: tests
+    # Requiere los secretos SONAR_TOKEN y SONAR_HOST_URL (SonarQube propio o SonarCloud)
+    if: ${{ vars.SONAR_ENABLED == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-reports
+          path: build/
+      - uses: SonarSource/sonarqube-scan-action@v4
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      - name: Quality Gate
+        uses: SonarSource/sonarqube-quality-gate-action@v1
+        timeout-minutes: 5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+  dast:
+    name: DAST (OWASP ZAP baseline)
+    runs-on: ubuntu-latest
+    needs: tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mbstring, pdo_sqlite, sqlite3
+          coverage: none
+      - name: Levantar CitaMe con datos de prueba
+        run: |
+          composer install --no-interaction --prefer-dist --no-progress
+          cp .env.example .env
+          sed -i 's/^APP_ENV=.*/APP_ENV=local/; s/^DB_CONNECTION=.*/DB_CONNECTION=sqlite/; s#^DB_DATABASE=.*#DB_DATABASE='"$PWD"'/database/ci.sqlite#; s#^SECURITY_LOG_PATH=.*#SECURITY_LOG_PATH='"$PWD"'/storage/logs/security.log#; s#^APP_URL=.*#APP_URL=http://localhost:8000#; s/^SESSION_SECURE_COOKIE=.*/SESSION_SECURE_COOKIE=false/'
+          touch database/ci.sqlite
+          php artisan key:generate --force
+          php artisan migrate --seed --force
+          php artisan serve --host=0.0.0.0 --port=8000 > /tmp/serve.log 2>&1 &
+          sleep 5 && curl -fsS http://localhost:8000/login > /dev/null
+      - name: ZAP baseline
+        uses: zaproxy/action-baseline@v0.14.0
+        with:
+          target: http://localhost:8000
+          rules_file_name: .zap/rules.tsv
+          fail_action: false
+          allow_issue_writing: false
+          artifact_name: zap-report
+      - name: Evidencia del registro de seguridad generado durante el escaneo
+        if: always()
+        run: tail -n 20 storage/logs/security.log || true

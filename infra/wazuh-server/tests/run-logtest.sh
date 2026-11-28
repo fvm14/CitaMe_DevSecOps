@@ -46,6 +46,8 @@ echo "Apache (reglas oficiales elevadas por CitaMe)"
 check "inyeccion SQL en la URL"       100180 <<< '192.168.56.1 - - [28/Nov/2026:12:00:00 -0500] "GET /miscitas?id=1%27%20UNION%20SELECT%20password%20FROM%20users-- HTTP/1.1" 403 512 "-" "Mozilla/5.0"'
 check "XSS en la URL"                 100180 <<< '192.168.56.1 - - [28/Nov/2026:12:00:01 -0500] "GET /login?q=%3Cscript%3Ealert(1)%3C/script%3E HTTP/1.1" 200 512 "-" "Mozilla/5.0"'
 
+check "trafico anormal (300 peticiones)" 100181 <<< "$(for i in $(seq 1 300); do echo "192.168.56.77 - - [28/Nov/2026:12:01:00 -0500] \"GET /login?r=$i HTTP/1.1\" 200 4512 \"-\" \"Mozilla/5.0\""; done)"
+
 echo
 echo "Resultado: ${pass} OK, ${fail} con falla"
 [[ $fail -eq 0 ]]

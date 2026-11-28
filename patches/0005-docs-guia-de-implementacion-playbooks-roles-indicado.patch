@@ -1,7 +1,7 @@
 From d15ecb1b01632a3c36bd88c7659122a981ae74d2 Mon Sep 17 00:00:00 2001
 From: Grupo 03 SecOps <grupo03@example.com>
 Date: Sat, 28 Nov 2026 12:09:10 -0500
-Subject: [PATCH 5/5] docs: guia de implementacion, playbooks, roles,
+Subject: [PATCH 05/16] docs: guia de implementacion, playbooks, roles,
  indicadores y practicas DevSecOps
 
 - security:contain-account para el Playbook 1

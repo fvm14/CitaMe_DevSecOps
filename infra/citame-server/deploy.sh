@@ -72,7 +72,9 @@ chown www-data:www-data storage/logs/*.log && chmod 640 storage/logs/*.log
 
 echo "[deploy] Migraciones con el usuario citame_migrator (el usuario de la app no puede alterar tablas)"
 DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" php artisan migrate --force
-if [[ "${FIRST_DEPLOY:-0}" == "1" ]]; then
+# Se siembra si la tabla de usuarios esta vacia (tambien cubre un primer despliegue interrumpido)
+USERS_COUNT="$(mysql --protocol=socket -uroot -N -e 'SELECT COUNT(*) FROM citame.users' 2>/dev/null || echo 0)"
+if [[ "${USERS_COUNT}" == "0" ]]; then
   DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" \
     SEED_ADMIN_PASSWORD="$SEED_ADMIN_PASSWORD" php artisan db:seed --force --class=Database\\Seeders\\UsersTableSeeder
   DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" php artisan db:seed --force --class=Database\\Seeders\\SpecialtiesTableSeeder

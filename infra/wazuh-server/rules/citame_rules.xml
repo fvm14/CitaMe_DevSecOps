@@ -53,7 +53,6 @@
     <group>citame_auth_failure,pci_dss_10.2.4,</group>
   </rule>
 
-  <!-- Cuentas creadas por el seeder original (H3). Deben ir antes de las reglas de frecuencia. -->
   <rule id="100112" level="12">
     <if_sid>100101, 100102, 100103</if_sid>
     <field name="account" type="pcre2">(?i)^(ulloadeifheltsteven@gmail\.com|deifhelt\.ulloa@tecnacional\.edu\.ni|eduardo\.gamez@tecnacional\.edu\.ni)$</field>
@@ -63,9 +62,11 @@
     <group>citame_legacy_account,pci_dss_10.2.4,</group>
   </rule>
 
-  <!-- Fuerza bruta: mas de 10 fallos desde la misma IP en 2 minutos -> respuesta activa -->
-  <!-- Varios fallos (3 en 5 minutos): base para detectar el ingreso sospechoso -->
 
+  <!-- Fuerza bruta -> respuesta activa. Cada regla de frecuencia cuenta su propio padre
+       y no comparte eventos con otra regla de frecuencia: en Wazuh, cuando una regla de
+       frecuencia dispara, los eventos que conto ya no sirven para otra (verificado con
+       wazuh-logtest en el laboratorio). -->
   <rule id="100110" level="10" frequency="10" timeframe="120" ignore="60">
     <if_matched_sid>100102</if_matched_sid>
     <same_srcip />
@@ -83,7 +84,7 @@
     <group>citame_bruteforce,</group>
   </rule>
 
-  <!-- Ingreso exitoso despues de varios fallos desde la misma IP -->
+  <!-- Ingreso exitoso despues de varios fallos (2 o mas) desde la misma IP -->
   <rule id="100111" level="12" frequency="3" timeframe="600">
     <if_sid>100101</if_sid>
     <if_matched_sid>100102</if_matched_sid>

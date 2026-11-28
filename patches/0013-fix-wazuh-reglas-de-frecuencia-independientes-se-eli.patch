@@ -1,0 +1,127 @@
+From a37e42047a8fdce58dda422028a007217129089f Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 14:07:22 -0500
+Subject: [PATCH 13/16] fix(wazuh): reglas de frecuencia independientes; se
+ elimina 100109
+
+wazuh-logtest mostro que una regla de frecuencia consume los eventos que cuenta,
+por lo que 100109 impedia que 100110 llegara a 10. 100111 ahora usa frequency=3.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ README.md                                 |  4 ++--
+ docs/metricas.md                          |  2 +-
+ infra/wazuh-server/rules/citame_rules.xml | 25 ++++++++---------------
+ infra/wazuh-server/tests/run-logtest.sh   |  1 -
+ scripts/simulate-attacks.sh               |  2 +-
+ 5 files changed, 13 insertions(+), 21 deletions(-)
+
+diff --git a/README.md b/README.md
+index f0e8ab52..937b375c 100644
+--- a/README.md
++++ b/README.md
+@@ -6,7 +6,7 @@ # CitaMe SecOps
+ |---|---|---|
+ | 1. Corregir y reforzar | H1, H3, H4, H5 y H6 corregidos; Laravel 12; HTTPS; MySQL solo local con permisos mínimos; SSH con llaves; firewall; 2FA para admin y médico | `app/`, `infra/citame-server/` |
+ | 2. Registrar lo importante | H2: eventos de seguridad en JSON (quién, qué, desde qué IP, cuándo), sin contraseñas ni síntomas | `app/Support/SecurityLog.php` |
+-| 3. Centralizar y vigilar | Wazuh todo en uno, agente con configuración centralizada, 26 reglas, avisos por correo, vigilancia de archivos | `infra/wazuh-server/` |
++| 3. Centralizar y vigilar | Wazuh todo en uno, agente con configuración centralizada, 25 reglas, avisos por correo, vigilancia de archivos | `infra/wazuh-server/` |
+ | 4. Responder y aprender | Bloqueo automático de fuerza bruta y tráfico anormal, 3 playbooks, roles, indicadores | `docs/` |
+ | DevSecOps | pre-commit, gitleaks, composer audit, Trivy, SBOM, PHPUnit, SonarQube, ZAP, puertas en el despliegue | `.github/workflows/`, `scripts/` |
+ 
+@@ -88,7 +88,7 @@ ### 5. Simular los ataques (desde la laptop, en Git Bash o una terminal)
+ bash scripts/simulate-attacks.sh idor        # 100120 y 100121 (todas las respuestas en 403)
+ bash scripts/simulate-attacks.sh exfil       # 100131
+ bash scripts/simulate-attacks.sh web         # 100180
+-bash scripts/simulate-attacks.sh suspicious  # 100109 y 100111
++bash scripts/simulate-attacks.sh suspicious  # 100111
+ bash scripts/simulate-attacks.sh brute       # 100110 y bloqueo de tu IP por 10 minutos
+ ```
+ 
+diff --git a/docs/metricas.md b/docs/metricas.md
+index a237d0b5..486b6d2c 100644
+--- a/docs/metricas.md
++++ b/docs/metricas.md
+@@ -12,7 +12,7 @@ # Indicadores y cómo medirlos
+ 
+ Consultas útiles en el Discover de Wazuh:
+ 
+-- Fuerza bruta: `rule.id: (100109 or 100110 or 100104)`
++- Fuerza bruta: `rule.id: (100110 or 100104)`
+ - Accesos a citas ajenas: `rule.id: (100120 or 100121)`
+ - Todo lo que hizo una cuenta: `data.account: "paciente.atacante@citame.lab"`
+ - Todo lo que hizo una IP: `data.srcip: "192.168.56.1"`
+diff --git a/infra/wazuh-server/rules/citame_rules.xml b/infra/wazuh-server/rules/citame_rules.xml
+index 745bbe75..6298b81e 100644
+--- a/infra/wazuh-server/rules/citame_rules.xml
++++ b/infra/wazuh-server/rules/citame_rules.xml
+@@ -62,20 +62,13 @@
+     <group>citame_legacy_account,pci_dss_10.2.4,</group>
+   </rule>
+ 
+-  <!-- Varios fallos (3 en 5 minutos). Sin "ignore": desde el tercer fallo, cada fallo
+-       nuevo termina como 100109, y 100110 cuenta esas alertas (encadenado). -->
+-  <rule id="100109" level="6" frequency="3" timeframe="300">
+-    <if_matched_sid>100102</if_matched_sid>
+-    <same_srcip />
+-    <description>CitaMe: varios inicios de sesion fallidos desde $(srcip).</description>
+-    <mitre><id>T1110</id></mitre>
+-    <group>citame_auth_failures,</group>
+-  </rule>
+ 
+-  <!-- Fuerza bruta -> respuesta activa. Cadena 100102 -> 100109 -> 100110:
+-       2 fallos + 8 alertas 100109 = 10 fallos desde la misma IP en 2 minutos. -->
+-  <rule id="100110" level="10" frequency="8" timeframe="120" ignore="60">
+-    <if_matched_sid>100109</if_matched_sid>
++  <!-- Fuerza bruta -> respuesta activa. Cada regla de frecuencia cuenta su propio padre
++       y no comparte eventos con otra regla de frecuencia: en Wazuh, cuando una regla de
++       frecuencia dispara, los eventos que conto ya no sirven para otra (verificado con
++       wazuh-logtest en el laboratorio). -->
++  <rule id="100110" level="10" frequency="10" timeframe="120" ignore="60">
++    <if_matched_sid>100102</if_matched_sid>
+     <same_srcip />
+     <description>CitaMe: fuerza bruta, $(srcip) acumula 10 inicios de sesion fallidos en 2 minutos. Se bloquea la direccion.</description>
+     <mitre><id>T1110.001</id></mitre>
+@@ -91,10 +84,10 @@
+     <group>citame_bruteforce,</group>
+   </rule>
+ 
+-  <!-- Ingreso exitoso despues de varios fallos desde la misma IP -->
+-  <rule id="100111" level="12" timeframe="600">
++  <!-- Ingreso exitoso despues de varios fallos (2 o mas) desde la misma IP -->
++  <rule id="100111" level="12" frequency="3" timeframe="600">
+     <if_sid>100101</if_sid>
+-    <if_matched_sid>100109</if_matched_sid>
++    <if_matched_sid>100102</if_matched_sid>
+     <same_srcip />
+     <description>CitaMe: ingreso sospechoso, $(account) entro desde $(srcip) despues de varios intentos fallidos. Revisar la cuenta (Playbook 1).</description>
+     <mitre><id>T1110</id><id>T1078</id></mitre>
+diff --git a/infra/wazuh-server/tests/run-logtest.sh b/infra/wazuh-server/tests/run-logtest.sh
+index 6d420f7f..d6589ddc 100755
+--- a/infra/wazuh-server/tests/run-logtest.sh
++++ b/infra/wazuh-server/tests/run-logtest.sh
+@@ -30,7 +30,6 @@ check "login exitoso"                 100101 <<< "$(ev auth.login.success 10.0.0
+ check "login fallido"                 100102 <<< "$(ev auth.login.failed 10.0.0.5 ana@citame.lab)"
+ check "bloqueo de Laravel"            100103 <<< "$(ev auth.lockout 10.0.0.5 ana@citame.lab)"
+ check "cuenta inicial del seeder"     100112 <<< "$(ev auth.login.failed 10.0.0.6 eduardo.gamez@tecnacional.edu.ni)"
+-check "varios fallos (3)"             100109 <<< "$(for i in 1 2 3; do ev auth.login.failed 10.0.0.7 "u$i@citame.lab"; done)"
+ check "fuerza bruta (10 fallos)"      100110 <<< "$(for i in $(seq 1 10); do ev auth.login.failed 10.0.0.8 "u$i@citame.lab"; done)"
+ check "ingreso tras varios fallos"    100111 <<< "$(for i in 1 2 3; do ev auth.login.failed 10.0.0.9 ana@citame.lab; done; ev auth.login.success 10.0.0.9 ana@citame.lab)"
+ check "bloqueos repetidos (3)"        100104 <<< "$(for i in 1 2 3; do ev auth.lockout 10.0.0.10 ana@citame.lab; done)"
+diff --git a/scripts/simulate-attacks.sh b/scripts/simulate-attacks.sh
+index bd489ca1..05d4e14f 100755
+--- a/scripts/simulate-attacks.sh
++++ b/scripts/simulate-attacks.sh
+@@ -11,7 +11,7 @@
+ #   idor       paciente intenta abrir citas ajenas                 -> 100120 / 100121
+ #   exfil      paciente abre 35 citas en menos de 2 minutos        -> 100131
+ #   web        URLs con inyeccion SQL y XSS                        -> 100180
+-#   suspicious 3 fallos y luego ingreso correcto                   -> 100109 / 100111
++#   suspicious 3 fallos y luego ingreso correcto                   -> 100111
+ #   brute      12 contrasenas incorrectas                          -> 100110 + BLOQUEO 10 min
+ #   dos        350 peticiones en menos de 1 minuto                 -> 100181 + BLOQUEO 10 min
+ #
+-- 
+2.43.0
+

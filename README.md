@@ -6,7 +6,7 @@ Implementación de la propuesta del **Grupo 03 (DevOps, Universidad de Lima)** s
 |---|---|---|
 | 1. Corregir y reforzar | H1, H3, H4, H5 y H6 corregidos; Laravel 12; HTTPS; MySQL solo local con permisos mínimos; SSH con llaves; firewall; 2FA para admin y médico | `app/`, `infra/citame-server/` |
 | 2. Registrar lo importante | H2: eventos de seguridad en JSON (quién, qué, desde qué IP, cuándo), sin contraseñas ni síntomas | `app/Support/SecurityLog.php` |
-| 3. Centralizar y vigilar | Wazuh todo en uno, agente con configuración centralizada, 26 reglas, avisos por correo, vigilancia de archivos | `infra/wazuh-server/` |
+| 3. Centralizar y vigilar | Wazuh todo en uno, agente con configuración centralizada, 25 reglas, avisos por correo, vigilancia de archivos | `infra/wazuh-server/` |
 | 4. Responder y aprender | Bloqueo automático de fuerza bruta y tráfico anormal, 3 playbooks, roles, indicadores | `docs/` |
 | DevSecOps | pre-commit, gitleaks, composer audit, Trivy, SBOM, PHPUnit, SonarQube, ZAP, puertas en el despliegue | `.github/workflows/`, `scripts/` |
 
@@ -88,7 +88,7 @@ bash scripts/simulate-attacks.sh legacy      # regla 100112
 bash scripts/simulate-attacks.sh idor        # 100120 y 100121 (todas las respuestas en 403)
 bash scripts/simulate-attacks.sh exfil       # 100131
 bash scripts/simulate-attacks.sh web         # 100180
-bash scripts/simulate-attacks.sh suspicious  # 100109 y 100111
+bash scripts/simulate-attacks.sh suspicious  # 100111
 bash scripts/simulate-attacks.sh brute       # 100110 y bloqueo de tu IP por 10 minutos
 ```
 
@@ -103,6 +103,22 @@ En el dashboard: **Threat Hunting**, con el filtro `rule.groups: citame`. Los av
 ### 6. Pipeline DevSecOps
 
 Sube el repositorio a GitHub y sigue [`docs/devsecops.md`](docs/devsecops.md). Para trabajar en local: `composer install && composer run hooks:install && vendor/bin/phpunit`.
+
+## Problemas conocidos en Windows (probado con VirtualBox 7.2.6 y Vagrant 2.4.9)
+
+| Síntoma | Solución |
+|---|---|
+| `vagrant up` termina con *Timed out while waiting for the machine to boot* | La VM sí arrancó; Windows la hizo tardar. Ejecuta `vagrant reload <vm> --provision`. Si en la ventana de la VM aparece una tortuga verde, desactiva Hyper-V (`bcdedit /set hypervisorlaunchtype off` como administrador y reinicia). |
+| `vagrant ssh` no muestra nada o se queda colgado en Git Bash | Usa **PowerShell** para todos los comandos `vagrant`. Git Bash solo para `scripts/simulate-attacks.sh`. |
+| `vagrant ssh -c "..."` no muestra la salida | Entra con `vagrant ssh <vm>` y ejecuta el comando dentro, o usa PuTTY. |
+| Quiero copiar y pegar en la VM wazuh | PuTTY a `192.168.56.20`, usuario y contraseña `vagrant`. La VM citame solo acepta llaves (hardening): usa `vagrant ssh citame` desde PowerShell. |
+| Al pegar en PuTTY aparece `^[[200~` | PuTTY > Terminal > Features > *Disable bracketed paste mode*. |
+| No puedo editar el archivo hosts | PowerShell como administrador: `Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "192.168.56.10  citame.lab"` (y lo mismo para wazuh.lab). O entra por IP: https://192.168.56.10 y https://192.168.56.20 |
+| `\r: command not found` al provisionar | Git convirtió los scripts a CRLF. `git config --global core.autocrlf input` y vuelve a descomprimir el zip. |
+| `vagrant` dice que no encuentra el entorno | Ejecuta los comandos desde la carpeta `infra`. |
+| Después de `brute` o `dos` citame.lab no responde | Es el bloqueo automático de 10 minutos. Espera o desbloquea: ver `docs/respuesta-automatica.md`. |
+
+Las contraseñas (base de datos, administrador de CitaMe y Wazuh) se generan al azar en cada instalación; el zip no contiene ninguna. Cada persona obtiene las suyas con `sudo cat /root/citame-secrets.env` (VM citame) y `sudo grep -A1 "'admin'" /root/wazuh-passwords.txt` (VM wazuh).
 
 ## Operación
 
@@ -138,7 +154,7 @@ Eventos: `auth.login.success`, `auth.login.failed`, `auth.lockout`, `auth.logout
 
 - Para el laboratorio el certificado es autofirmado y los respaldos se copian a la carpeta del proyecto en la laptop. En producción se usaría Let's Encrypt y un almacenamiento externo.
 - La Content Security Policy no está activa, porque la plantilla Argon carga recursos de CDN. Queda como mejora y ZAP la reporta como advertencia.
-- El instalador de Wazuh toma la última versión 4.x. Si se actualiza, el agente y el manager deben quedar en la misma versión (por eso los paquetes se congelan con `apt-mark hold`).
+- El instalador de Wazuh usa la serie 4.14 (variable `WAZUH_INSTALLER`). Si se actualiza, el agente y el manager deben quedar en la misma versión (por eso los paquetes se congelan con `apt-mark hold`).
 
 ## Créditos
 

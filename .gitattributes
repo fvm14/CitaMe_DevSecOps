@@ -6,7 +6,6 @@
 *.md diff=markdown
 *.php diff=php
 
-/.github export-ignore
 CHANGELOG.md export-ignore
 
 # Scripts y configuracion del laboratorio siempre con fin de linea LF

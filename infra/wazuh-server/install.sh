@@ -67,6 +67,10 @@ ufw allow from "${CITAME_SUBNET:-192.168.56.0/24}" to any port 1514 proto tcp co
 ufw allow from "${CITAME_SUBNET:-192.168.56.0/24}" to any port 1515 proto tcp comment 'Agentes Wazuh (enrolamiento)'
 ufw allow from "${CITAME_SUBNET:-192.168.56.0/24}" to any port 443 proto tcp comment 'Dashboard'
 ufw allow from "${CITAME_SUBNET:-192.168.56.0/24}" to any port 22 proto tcp comment 'SSH'
+# SSH de Vagrant: entra por la interfaz NAT (eth0), solo alcanzable desde 127.0.0.1:2222 de la laptop
+if ip -o link show eth0 >/dev/null 2>&1; then
+  ufw allow in on eth0 to any port 22 proto tcp comment 'SSH de Vagrant (NAT)'
+fi
 ufw --force enable
 
 log "Validando reglas y reiniciando el manager"

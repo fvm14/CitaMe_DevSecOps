@@ -11,7 +11,7 @@
 #   idor       paciente intenta abrir citas ajenas                 -> 100120 / 100121
 #   exfil      paciente abre 35 citas en menos de 2 minutos        -> 100131
 #   web        URLs con inyeccion SQL y XSS                        -> 100180
-#   suspicious 3 fallos y luego ingreso correcto                   -> 100109 / 100111
+#   suspicious 3 fallos y luego ingreso correcto                   -> 100111
 #   brute      12 contrasenas incorrectas                          -> 100110 + BLOQUEO 10 min
 #   dos        350 peticiones en menos de 1 minuto                 -> 100181 + BLOQUEO 10 min
 #

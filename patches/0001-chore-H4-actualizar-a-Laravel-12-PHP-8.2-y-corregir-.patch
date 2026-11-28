@@ -1,8 +1,8 @@
 From c55b3ff4fdb0cb6130f7f0386b7dd07ed8764625 Mon Sep 17 00:00:00 2001
 From: Grupo 03 SecOps <grupo03@example.com>
 Date: Sat, 28 Nov 2026 11:55:43 -0500
-Subject: [PATCH 1/5] chore(H4): actualizar a Laravel 12 / PHP 8.2+ y corregir
- rutas en Linux
+Subject: [PATCH 01/16] chore(H4): actualizar a Laravel 12 / PHP 8.2+ y
+ corregir rutas en Linux
 
 - Laravel 8 sin parches desde 2023 -> Laravel 12 con soporte de seguridad
 - Se eliminan dependencias sin uso (livewire, zxcvbn, sanctum, fruitcake/cors)

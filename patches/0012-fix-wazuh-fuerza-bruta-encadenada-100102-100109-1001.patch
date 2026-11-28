@@ -1,0 +1,77 @@
+From 35613c2e0872675638077392069b34fc3537df3e Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 13:59:39 -0500
+Subject: [PATCH 12/16] fix(wazuh): fuerza bruta encadenada 100102 -> 100109 ->
+ 100110
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ infra/wazuh-server/rules/citame_rules.xml | 33 +++++++++++------------
+ 1 file changed, 15 insertions(+), 18 deletions(-)
+
+diff --git a/infra/wazuh-server/rules/citame_rules.xml b/infra/wazuh-server/rules/citame_rules.xml
+index deffad3a..745bbe75 100644
+--- a/infra/wazuh-server/rules/citame_rules.xml
++++ b/infra/wazuh-server/rules/citame_rules.xml
+@@ -53,7 +53,6 @@
+     <group>citame_auth_failure,pci_dss_10.2.4,</group>
+   </rule>
+ 
+-  <!-- Cuentas creadas por el seeder original (H3). Deben ir antes de las reglas de frecuencia. -->
+   <rule id="100112" level="12">
+     <if_sid>100101, 100102, 100103</if_sid>
+     <field name="account" type="pcre2">(?i)^(ulloadeifheltsteven@gmail\.com|deifhelt\.ulloa@tecnacional\.edu\.ni|eduardo\.gamez@tecnacional\.edu\.ni)$</field>
+@@ -63,26 +62,24 @@
+     <group>citame_legacy_account,pci_dss_10.2.4,</group>
+   </rule>
+ 
+-  <!-- Fuerza bruta: mas de 10 fallos desde la misma IP en 2 minutos -> respuesta activa -->
+-  <!-- Las reglas de fallos de inicio de sesion se correlacionan por GRUPO y no por SID.
+-       En Wazuh, si una regla es referenciada con if_matched_sid, sus eventos dejan de
+-       guardarse en las listas de grupo; mezclar ambos mecanismos hace que se pierdan
+-       eventos del conteo (verificado con wazuh-logtest en el laboratorio). -->
+-  <rule id="100110" level="10" frequency="10" timeframe="120" ignore="60">
+-    <if_matched_group>citame_auth_failure</if_matched_group>
++  <!-- Varios fallos (3 en 5 minutos). Sin "ignore": desde el tercer fallo, cada fallo
++       nuevo termina como 100109, y 100110 cuenta esas alertas (encadenado). -->
++  <rule id="100109" level="6" frequency="3" timeframe="300">
++    <if_matched_sid>100102</if_matched_sid>
+     <same_srcip />
+-    <description>CitaMe: fuerza bruta, $(srcip) acumula 10 inicios de sesion fallidos en 2 minutos. Se bloquea la direccion.</description>
+-    <mitre><id>T1110.001</id></mitre>
+-    <group>citame_bruteforce,authentication_failures,pci_dss_11.4,</group>
++    <description>CitaMe: varios inicios de sesion fallidos desde $(srcip).</description>
++    <mitre><id>T1110</id></mitre>
++    <group>citame_auth_failures,</group>
+   </rule>
+ 
+-  <!-- Varios fallos (3 en 5 minutos): base para detectar el ingreso sospechoso -->
+-  <rule id="100109" level="6" frequency="3" timeframe="300" ignore="30">
+-    <if_matched_group>citame_auth_failure</if_matched_group>
++  <!-- Fuerza bruta -> respuesta activa. Cadena 100102 -> 100109 -> 100110:
++       2 fallos + 8 alertas 100109 = 10 fallos desde la misma IP en 2 minutos. -->
++  <rule id="100110" level="10" frequency="8" timeframe="120" ignore="60">
++    <if_matched_sid>100109</if_matched_sid>
+     <same_srcip />
+-    <description>CitaMe: varios inicios de sesion fallidos desde $(srcip).</description>
+-    <mitre><id>T1110</id></mitre>
+-    <group>citame_auth_failure,citame_auth_failures,</group>
++    <description>CitaMe: fuerza bruta, $(srcip) acumula 10 inicios de sesion fallidos en 2 minutos. Se bloquea la direccion.</description>
++    <mitre><id>T1110.001</id></mitre>
++    <group>citame_bruteforce,authentication_failures,pci_dss_11.4,</group>
+   </rule>
+ 
+   <!-- Bloqueos repetidos de Laravel desde la misma IP -> respuesta activa -->
+@@ -97,7 +94,7 @@
+   <!-- Ingreso exitoso despues de varios fallos desde la misma IP -->
+   <rule id="100111" level="12" timeframe="600">
+     <if_sid>100101</if_sid>
+-    <if_matched_group>citame_auth_failures</if_matched_group>
++    <if_matched_sid>100109</if_matched_sid>
+     <same_srcip />
+     <description>CitaMe: ingreso sospechoso, $(account) entro desde $(srcip) despues de varios intentos fallidos. Revisar la cuenta (Playbook 1).</description>
+     <mitre><id>T1110</id><id>T1078</id></mitre>
+-- 
+2.43.0
+

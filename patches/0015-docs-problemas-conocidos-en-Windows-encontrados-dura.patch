@@ -1,0 +1,42 @@
+From afeda9aa5b8650a2bd327d914137e87d8043a63e Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 14:51:40 -0500
+Subject: [PATCH 15/16] docs: problemas conocidos en Windows encontrados
+ durante la prueba
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ README.md | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/README.md b/README.md
+index 937b375c..ad8cbffb 100644
+--- a/README.md
++++ b/README.md
+@@ -104,6 +104,22 @@ ### 6. Pipeline DevSecOps
+ 
+ Sube el repositorio a GitHub y sigue [`docs/devsecops.md`](docs/devsecops.md). Para trabajar en local: `composer install && composer run hooks:install && vendor/bin/phpunit`.
+ 
++## Problemas conocidos en Windows (probado con VirtualBox 7.2.6 y Vagrant 2.4.9)
++
++| Síntoma | Solución |
++|---|---|
++| `vagrant up` termina con *Timed out while waiting for the machine to boot* | La VM sí arrancó; Windows la hizo tardar. Ejecuta `vagrant reload <vm> --provision`. Si en la ventana de la VM aparece una tortuga verde, desactiva Hyper-V (`bcdedit /set hypervisorlaunchtype off` como administrador y reinicia). |
++| `vagrant ssh` no muestra nada o se queda colgado en Git Bash | Usa **PowerShell** para todos los comandos `vagrant`. Git Bash solo para `scripts/simulate-attacks.sh`. |
++| `vagrant ssh -c "..."` no muestra la salida | Entra con `vagrant ssh <vm>` y ejecuta el comando dentro, o usa PuTTY. |
++| Quiero copiar y pegar en la VM wazuh | PuTTY a `192.168.56.20`, usuario y contraseña `vagrant`. La VM citame solo acepta llaves (hardening): usa `vagrant ssh citame` desde PowerShell. |
++| Al pegar en PuTTY aparece `^[[200~` | PuTTY > Terminal > Features > *Disable bracketed paste mode*. |
++| No puedo editar el archivo hosts | PowerShell como administrador: `Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "192.168.56.10  citame.lab"` (y lo mismo para wazuh.lab). O entra por IP: https://192.168.56.10 y https://192.168.56.20 |
++| `\r: command not found` al provisionar | Git convirtió los scripts a CRLF. `git config --global core.autocrlf input` y vuelve a descomprimir el zip. |
++| `vagrant` dice que no encuentra el entorno | Ejecuta los comandos desde la carpeta `infra`. |
++| Después de `brute` o `dos` citame.lab no responde | Es el bloqueo automático de 10 minutos. Espera o desbloquea: ver `docs/respuesta-automatica.md`. |
++
++Las contraseñas (base de datos, administrador de CitaMe y Wazuh) se generan al azar en cada instalación; el zip no contiene ninguna. Cada persona obtiene las suyas con `sudo cat /root/citame-secrets.env` (VM citame) y `sudo grep -A1 "'admin'" /root/wazuh-passwords.txt` (VM wazuh).
++
+ ## Operación
+ 
+ | Necesito... | Documento |
+-- 
+2.43.0
+

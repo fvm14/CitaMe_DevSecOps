@@ -112,7 +112,10 @@ ufw --force reset >/dev/null
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow from "$CITAME_SUBNET" to any port 22 proto tcp comment 'SSH solo desde la red del laboratorio'
-ufw allow in on eth0 to any port 22 proto tcp comment 'SSH de Vagrant (NAT)'
+# SSH de Vagrant: entra por la interfaz NAT (eth0), solo alcanzable desde 127.0.0.1:2222 de la laptop
+if ip -o link show eth0 >/dev/null 2>&1; then
+  ufw allow in on eth0 to any port 22 proto tcp comment 'SSH de Vagrant (NAT)'
+fi
 ufw allow 80/tcp comment 'Redireccion a HTTPS'
 ufw allow 443/tcp comment 'CitaMe HTTPS'
 # 3306 no se abre: la base de datos no es accesible desde la red (H5 / capa red interna)

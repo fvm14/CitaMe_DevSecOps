@@ -17,7 +17,7 @@ yarn-error.log
 /storage/logs/*.log
 /build
 
-# Laboratorio local
+# Laboratorio local (nunca subir: llaves SSH de Vagrant, respaldos y salidas con contrasenas)
 .vagrant/
 backups/
 resultado-reglas.txt

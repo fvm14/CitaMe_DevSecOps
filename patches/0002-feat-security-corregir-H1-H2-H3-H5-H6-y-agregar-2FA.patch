@@ -1,7 +1,8 @@
 From 52bd3e95a943a87b58fee4866cf2017684fec952 Mon Sep 17 00:00:00 2001
 From: Grupo 03 SecOps <grupo03@example.com>
 Date: Sat, 28 Nov 2026 11:55:43 -0500
-Subject: [PATCH 2/5] feat(security): corregir H1, H2, H3, H5, H6 y agregar 2FA
+Subject: [PATCH 02/16] feat(security): corregir H1, H2, H3, H5, H6 y agregar
+ 2FA
 
 - H1: AppointmentPolicy en ver, cancelar y confirmar citas
 - H2: canal security en JSON (login, fallos, bloqueos, citas, accesos denegados, auditoria de usuarios)

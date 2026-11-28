@@ -1,0 +1,58 @@
+From a1c91bd610019919ba0f6ae1f5692d807610a148 Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 13:04:21 -0500
+Subject: [PATCH 08/16] fix(infra): detectar la IP del laboratorio (192.168.x)
+ en lugar de la ultima de hostname -I
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ infra/citame-server/provision.sh | 5 +++--
+ infra/wazuh-server/install.sh    | 2 +-
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/infra/citame-server/provision.sh b/infra/citame-server/provision.sh
+index 8e071d2b..1af8811a 100755
+--- a/infra/citame-server/provision.sh
++++ b/infra/citame-server/provision.sh
+@@ -27,6 +27,7 @@ CITAME_DOMAIN="${CITAME_DOMAIN:-citame.lab}"
+ CITAME_SUBNET="${CITAME_SUBNET:-192.168.56.0/24}"
+ WAZUH_MANAGER="${WAZUH_MANAGER:-192.168.56.20}"
+ SECRETS_FILE="/root/citame-secrets.env"
++LAB_IP="$(hostname -I | tr ' ' '\n' | grep -m1 '^192\.168\.' || hostname -I | awk '{print $1}')"
+ HERE="${CITAME_SRC}/infra/citame-server"
+ [[ -d "$HERE" ]] || HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ export DEBIAN_FRONTEND=noninteractive
+@@ -85,7 +86,7 @@ if [[ ! -f "$CERT_DIR/citame.crt" ]]; then
+   openssl req -x509 -nodes -newkey rsa:3072 -days 825 \
+     -keyout "$CERT_DIR/citame.key" -out "$CERT_DIR/citame.crt" \
+     -subj "/C=PE/L=Lima/O=CitaMe Lab/CN=${CITAME_DOMAIN}" \
+-    -addext "subjectAltName=DNS:${CITAME_DOMAIN},IP:$(hostname -I | awk '{print $NF}')"
++    -addext "subjectAltName=DNS:${CITAME_DOMAIN},IP:${LAB_IP}"
+   chmod 600 "$CERT_DIR/citame.key"
+ fi
+ a2enmod -q ssl headers rewrite >/dev/null
+@@ -135,6 +136,6 @@ if [[ "${SKIP_WAZUH:-0}" != "1" ]]; then
+ fi
+ 
+ log "Listo."
+-echo "  Sitio:        https://${CITAME_DOMAIN}  (agrega '$(hostname -I | awk '{print $NF}') ${CITAME_DOMAIN}' al archivo hosts de tu laptop)"
++echo "  Sitio:        https://${CITAME_DOMAIN}  (agrega '${LAB_IP} ${CITAME_DOMAIN}' al archivo hosts de tu laptop)"
+ echo "  Admin:        $(grep SEED_ADMIN_EMAIL "$CITAME_DIR/.env" | cut -d= -f2)"
+ echo "  Contrasenas:  sudo cat ${SECRETS_FILE}"
+diff --git a/infra/wazuh-server/install.sh b/infra/wazuh-server/install.sh
+index e5cd0714..02503030 100755
+--- a/infra/wazuh-server/install.sh
++++ b/infra/wazuh-server/install.sh
+@@ -22,7 +22,7 @@ set -euo pipefail
+ CITAME_SRC="${CITAME_SRC:-/opt/citame-src}"
+ HERE="${CITAME_SRC}/infra/wazuh-server"
+ [[ -d "$HERE" ]] || HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+-WAZUH_IP="${WAZUH_IP:-$(hostname -I | awk '{print $NF}')}"
++WAZUH_IP="${WAZUH_IP:-$(hostname -I | tr ' ' '\n' | grep -m1 '^192\.168\.' || hostname -I | awk '{print $1}')}"
+ OSSEC=/var/ossec
+ export DEBIAN_FRONTEND=noninteractive
+ 
+-- 
+2.43.0
+

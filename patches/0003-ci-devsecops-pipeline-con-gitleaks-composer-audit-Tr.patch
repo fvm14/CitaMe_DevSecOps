@@ -1,7 +1,7 @@
 From 9ce5819f7fadc20c1c688e0f77259317cb39d740 Mon Sep 17 00:00:00 2001
 From: Grupo 03 SecOps <grupo03@example.com>
 Date: Sat, 28 Nov 2026 11:57:21 -0500
-Subject: [PATCH 3/5] ci(devsecops): pipeline con gitleaks, composer audit,
+Subject: [PATCH 03/16] ci(devsecops): pipeline con gitleaks, composer audit,
  Trivy, PHPUnit, SonarQube y ZAP
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
