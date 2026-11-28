@@ -13,6 +13,20 @@ paths = [
   '''public/js/''',
   '''composer\.lock''',
   '''package-lock\.json''',
+  # Copias de los commits en formato patch: repiten los mismos archivos ya revisados
+  '''patches/''',
+]
+# Valores de prueba conocidos (no son secretos en uso):
+#  - APP_KEY publicada en el repo original, rotada; se usa a proposito en las
+#    pruebas para verificar que security:check-config la rechaza (H6)
+#  - APP_KEY fija de PHPUnit, solo para el entorno de pruebas
+#  - secreto TOTP de ejemplo de la documentacion de Google Authenticator
+#  - texto de relleno de .env.example
+regexes = [
+  '''SZ9GXm9sVMS2y1xRxzIk/F1xwJyY/ey5rFAECgQdZs0=''',
+  '''dGVzdGluZy1rZXktb25seS1mb3ItcGhwdW5pdC0wMDA=''',
+  '''JBSWY3DPEHPK3PXP(JBSWY3DPEHPK3PXP)?''',
+  '''CAMBIAR_POR_CONTRASENA_LARGA''',
 ]
 # Commits del repositorio original que publicaron .env con APP_KEY.
 # La clave fue ROTADA (ver docs/hallazgos/H6-clave-expuesta.md) y
