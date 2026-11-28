@@ -23,6 +23,7 @@ paths = [
 #  - secreto TOTP de ejemplo de la documentacion de Google Authenticator
 #  - texto de relleno de .env.example
 regexes = [
+  '''ee6fab19c5a04ac1a32a645abde4613a''',
   '''SZ9GXm9sVMS2y1xRxzIk/F1xwJyY/ey5rFAECgQdZs0=''',
   '''dGVzdGluZy1rZXktb25seS1mb3ItcGhwdW5pdC0wMDA=''',
   '''JBSWY3DPEHPK3PXP(JBSWY3DPEHPK3PXP)?''',
