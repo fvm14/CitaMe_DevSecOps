@@ -1,0 +1,1568 @@
+From a944ad1b750f4863bf27e221d10d3e6b4622f793 Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 12:06:20 -0500
+Subject: [PATCH 4/5] feat(infra): laboratorio con Vagrant, hardening, Wazuh,
+ reglas y simulacion de ataques
+
+- VM citame: Apache solo HTTPS, MySQL local con usuarios de permisos minimos, SSH con llaves, UFW, respaldos cifrados
+- deploy.sh con puertas de seguridad (composer audit, pruebas, security:check-config)
+- VM wazuh: instalacion todo en uno, grupo citame con agent.conf centralizado
+- Reglas 100100-100181, respuesta activa, avisos por correo y pruebas con wazuh-logtest
+- DemoLabSeeder y scripts/simulate-attacks.sh para la demostracion
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ .gitattributes                                |  12 +
+ .github/workflows/devsecops.yml               |   2 +-
+ app/Listeners/LogAuthenticationEvents.php     |   4 +-
+ app/Logging/SecurityJsonFormatter.php         |   2 +-
+ app/Observers/UserAuditObserver.php           |   2 +-
+ app/Support/PasswordGenerator.php             |  38 ++-
+ app/Support/SecurityLog.php                   |   2 +-
+ database/seeders/DemoLabSeeder.php            |  73 ++++++
+ database/seeders/SpecialtiesTableSeeder.php   |  15 +-
+ infra/Vagrantfile                             |  66 +++++
+ infra/citame-server/apache/citame.conf        |  44 ++++
+ .../apache/security-hardening.conf            |   8 +
+ infra/citame-server/backup.sh                 |  29 +++
+ infra/citame-server/deploy.sh                 |  81 ++++++
+ infra/citame-server/logrotate-citame          |  10 +
+ .../mysql/99-citame-hardening.cnf             |  10 +
+ infra/citame-server/mysql/hardening.sql       |  22 ++
+ .../citame-server/php/99-citame-security.ini  |   9 +
+ infra/citame-server/provision.sh              | 140 +++++++++++
+ infra/citame-server/sshd-hardening.conf       |  11 +
+ infra/citame-server/wazuh-agent.sh            |  35 +++
+ infra/wazuh-server/install.sh                 |  79 ++++++
+ infra/wazuh-server/ossec-citame.conf          |  19 ++
+ infra/wazuh-server/rules/citame_rules.xml     | 238 ++++++++++++++++++
+ infra/wazuh-server/setup-email.sh             |  50 ++++
+ infra/wazuh-server/shared/citame/agent.conf   |  74 ++++++
+ infra/wazuh-server/tests/run-logtest.sh       |  52 ++++
+ scripts/devsecops/scan-local.sh               |   4 +-
+ scripts/simulate-attacks.sh                   |  92 +++++++
+ .../Security/AuthenticationLoggingTest.php    |   2 +-
+ tests/Unit/PasswordGeneratorTest.php          |  23 ++
+ 31 files changed, 1222 insertions(+), 26 deletions(-)
+ create mode 100644 database/seeders/DemoLabSeeder.php
+ create mode 100644 infra/Vagrantfile
+ create mode 100644 infra/citame-server/apache/citame.conf
+ create mode 100644 infra/citame-server/apache/security-hardening.conf
+ create mode 100755 infra/citame-server/backup.sh
+ create mode 100755 infra/citame-server/deploy.sh
+ create mode 100644 infra/citame-server/logrotate-citame
+ create mode 100644 infra/citame-server/mysql/99-citame-hardening.cnf
+ create mode 100644 infra/citame-server/mysql/hardening.sql
+ create mode 100644 infra/citame-server/php/99-citame-security.ini
+ create mode 100755 infra/citame-server/provision.sh
+ create mode 100644 infra/citame-server/sshd-hardening.conf
+ create mode 100755 infra/citame-server/wazuh-agent.sh
+ create mode 100755 infra/wazuh-server/install.sh
+ create mode 100644 infra/wazuh-server/ossec-citame.conf
+ create mode 100644 infra/wazuh-server/rules/citame_rules.xml
+ create mode 100755 infra/wazuh-server/setup-email.sh
+ create mode 100644 infra/wazuh-server/shared/citame/agent.conf
+ create mode 100755 infra/wazuh-server/tests/run-logtest.sh
+ create mode 100755 scripts/simulate-attacks.sh
+ create mode 100644 tests/Unit/PasswordGeneratorTest.php
+
+diff --git a/.gitattributes b/.gitattributes
+index 510d9961..93d8298f 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -8,3 +8,15 @@
+ 
+ /.github export-ignore
+ CHANGELOG.md export-ignore
++
++# Scripts y configuracion del laboratorio siempre con fin de linea LF
++# (en Windows, CRLF rompe bash dentro de las VMs)
++*.sh text eol=lf
++*.conf text eol=lf
++*.cnf text eol=lf
++*.ini text eol=lf
++*.xml text eol=lf
++*.sql text eol=lf
++Vagrantfile text eol=lf
++infra/** text eol=lf
++scripts/hooks/* text eol=lf
+diff --git a/.github/workflows/devsecops.yml b/.github/workflows/devsecops.yml
+index 53e5e5df..156c6090 100644
+--- a/.github/workflows/devsecops.yml
++++ b/.github/workflows/devsecops.yml
+@@ -111,7 +111,7 @@ jobs:
+       - name: Ejecutar pruebas
+         run: |
+           mkdir -p build storage/logs
+-          php artisan test --coverage-clover build/coverage.xml --log-junit build/junit.xml
++          vendor/bin/phpunit --coverage-clover build/coverage.xml --log-junit build/junit.xml
+       - name: Verificar que la APP_KEY filtrada se detecta (H6)
+         run: |
+           APP_KEY='base64:SZ9GXm9sVMS2y1xRxzIk/F1xwJyY/ey5rFAECgQdZs0=' DB_CONNECTION=sqlite DB_DATABASE=:memory: \
+diff --git a/app/Listeners/LogAuthenticationEvents.php b/app/Listeners/LogAuthenticationEvents.php
+index 5798fa3e..4596b96b 100644
+--- a/app/Listeners/LogAuthenticationEvents.php
++++ b/app/Listeners/LogAuthenticationEvents.php
+@@ -32,7 +32,7 @@ public function handleFailed(Failed $event): void
+     {
+         SecurityLog::warning('auth.login.failed', [
+             'outcome' => 'failure',
+-            'user' => mb_substr((string) ($event->credentials['email'] ?? ''), 0, 120),
++            'account' => mb_substr((string) ($event->credentials['email'] ?? ''), 0, 120),
+             'user_exists' => $event->user !== null,
+         ], null);
+     }
+@@ -41,7 +41,7 @@ public function handleLockout(Lockout $event): void
+     {
+         SecurityLog::warning('auth.lockout', [
+             'outcome' => 'blocked',
+-            'user' => mb_substr((string) $event->request->input('email', ''), 0, 120),
++            'account' => mb_substr((string) $event->request->input('email', ''), 0, 120),
+         ], null);
+     }
+ 
+diff --git a/app/Logging/SecurityJsonFormatter.php b/app/Logging/SecurityJsonFormatter.php
+index ab8c1891..133ba4b5 100644
+--- a/app/Logging/SecurityJsonFormatter.php
++++ b/app/Logging/SecurityJsonFormatter.php
+@@ -10,7 +10,7 @@
+  *
+  * Ejemplo:
+  * {"timestamp":"2026-11-28T16:40:01.123-05:00","app":"citame","event":"auth.login.failed",
+- *  "severity":"warning","outcome":"failure","srcip":"192.168.56.1","user":"ana@correo.pe",...}
++ *  "severity":"warning","outcome":"failure","srcip":"192.168.56.1","account":"ana@correo.pe",...}
+  *
+  * Se usa un esquema plano (sin "context" anidado) para que el decoder JSON
+  * de Wazuh tome "srcip" como campo estatico, lo que permite la respuesta
+diff --git a/app/Observers/UserAuditObserver.php b/app/Observers/UserAuditObserver.php
+index a49c34f5..93c2030b 100644
+--- a/app/Observers/UserAuditObserver.php
++++ b/app/Observers/UserAuditObserver.php
+@@ -37,7 +37,7 @@ private function target(User $user): array
+     {
+         return [
+             'target_user_id' => $user->id,
+-            'target_user' => $user->email,
++            'target_account' => $user->email,
+             'target_role' => $user->role,
+         ];
+     }
+diff --git a/app/Support/PasswordGenerator.php b/app/Support/PasswordGenerator.php
+index 8dabd540..7c395b68 100644
+--- a/app/Support/PasswordGenerator.php
++++ b/app/Support/PasswordGenerator.php
+@@ -2,20 +2,38 @@
+ 
+ namespace App\Support;
+ 
+-use Illuminate\Support\Str;
+-
+-/** Genera contrasenas que cumplen Password::defaults() (H3). */
++/**
++ * Genera contrasenas que cumplen Password::defaults() (H3):
++ * mayusculas, minusculas, numeros y simbolos. Los simbolos se limitan a
++ * los que no causan problemas al copiarlos en una terminal o formulario.
++ */
+ class PasswordGenerator
+ {
++    private const SETS = [
++        'abcdefghijkmnopqrstuvwxyz',
++        'ABCDEFGHJKLMNPQRSTUVWXYZ',
++        '23456789',
++        '#%+-_=@',
++    ];
++
+     public static function make(int $length = 16): string
+     {
+-        do {
+-            $password = Str::password($length);
+-        } while (! preg_match('/[a-z]/', $password)
+-            || ! preg_match('/[A-Z]/', $password)
+-            || ! preg_match('/\d/', $password)
+-            || ! preg_match('/[^A-Za-z0-9]/', $password));
++        $chars = [];
++        foreach (self::SETS as $set) {
++            $chars[] = $set[random_int(0, strlen($set) - 1)];
++        }
++
++        $all = implode('', self::SETS);
++        while (count($chars) < $length) {
++            $chars[] = $all[random_int(0, strlen($all) - 1)];
++        }
++
++        // Mezcla criptograficamente segura (Fisher-Yates con random_int)
++        for ($i = count($chars) - 1; $i > 0; $i--) {
++            $j = random_int(0, $i);
++            [$chars[$i], $chars[$j]] = [$chars[$j], $chars[$i]];
++        }
+ 
+-        return $password;
++        return implode('', $chars);
+     }
+ }
+diff --git a/app/Support/SecurityLog.php b/app/Support/SecurityLog.php
+index feefae36..5789480f 100644
+--- a/app/Support/SecurityLog.php
++++ b/app/Support/SecurityLog.php
+@@ -48,7 +48,7 @@ private static function write(string $level, string $event, array $context, ?Use
+             'outcome' => $context['outcome'] ?? 'success',
+             'srcip' => $request?->ip(),
+             'user_id' => $user?->id,
+-            'user' => $user?->email ?? ($context['user'] ?? null),
++            'account' => $user?->email ?? ($context['account'] ?? null),
+             'role' => $user?->role,
+             'method' => $request?->method(),
+             'path' => $request ? '/'.ltrim($request->path(), '/') : null,
+diff --git a/database/seeders/DemoLabSeeder.php b/database/seeders/DemoLabSeeder.php
+new file mode 100644
+index 00000000..928e1b2c
+--- /dev/null
++++ b/database/seeders/DemoLabSeeder.php
+@@ -0,0 +1,73 @@
++<?php
++
++namespace Database\Seeders;
++
++use App\Models\Appointment;
++use App\Models\Specialty;
++use App\Models\User;
++use App\Support\PasswordGenerator;
++use Illuminate\Database\Seeder;
++
++/**
++ * Datos para la demostracion del laboratorio SecOps (scripts/simulate-attacks.sh).
++ *
++ *   medico.demo@citame.lab     medico con 2FA obligatorio
++ *   paciente.victima@...       paciente con 10 citas (objetivo del acceso a citas ajenas)
++ *   paciente.atacante@...      paciente con 40 citas propias (consulta excesiva)
++ *
++ * Las contrasenas se generan al azar y se muestran una sola vez.
++ * Uso: php artisan db:seed --class=DemoLabSeeder --force
++ */
++class DemoLabSeeder extends Seeder
++{
++    public function run(): void
++    {
++        if (app()->environment('production') && ! env('DEMO_LAB')) {
++            $this->command?->error('DemoLabSeeder crea cuentas de prueba. En produccion requiere DEMO_LAB=1.');
++
++            return;
++        }
++
++        $specialty = Specialty::firstOrCreate(['name' => 'Medicina general']);
++        $domain = parse_url(config('app.url'), PHP_URL_HOST) ?: 'citame.lab';
++
++        $doctor = $this->user('doctor', "medico.demo@{$domain}", 'Medico Demo');
++        $doctor->specialties()->syncWithoutDetaching([$specialty->id]);
++        $victim = $this->user('paciente', "paciente.victima@{$domain}", 'Paciente Victima');
++        $attacker = $this->user('paciente', "paciente.atacante@{$domain}", 'Paciente Atacante');
++
++        foreach ([[$victim, 10], [$attacker, 40]] as [$patient, $count]) {
++            for ($i = 0; $i < $count; $i++) {
++                (new Appointment())->forceFill([
++                    'scheduled_date' => now()->addDays($i % 20 + 1)->toDateString(),
++                    'scheduled_time' => sprintf('%02d:00:00', 8 + $i % 9),
++                    'type' => 'Consulta',
++                    'description' => 'Dato de prueba (no real)',
++                    'doctor_id' => $doctor->id,
++                    'patient_id' => $patient->id,
++                    'specialty_id' => $specialty->id,
++                    'status' => 'Reservada',
++                ])->save();
++            }
++        }
++
++        $ids = Appointment::where('patient_id', $victim->id)->pluck('id')->implode(',');
++        $this->command?->info("IDs de citas de la victima: {$ids}");
++    }
++
++    private function user(string $role, string $email, string $name): User
++    {
++        $password = PasswordGenerator::make(16);
++        $user = User::updateOrCreate(['email' => $email], [
++            'name' => $name,
++            'password' => bcrypt($password),
++            'identity_card' => (string) random_int(10000000, 99999999),
++            'address' => 'Direccion de prueba 123',
++            'phone' => '+51 9'.random_int(10000000, 99999999),
++            'role' => $role,
++        ]);
++        $this->command?->warn("{$role}: {$email} / {$password}");
++
++        return $user;
++    }
++}
+diff --git a/database/seeders/SpecialtiesTableSeeder.php b/database/seeders/SpecialtiesTableSeeder.php
+index 757428a4..3947e5bc 100644
+--- a/database/seeders/SpecialtiesTableSeeder.php
++++ b/database/seeders/SpecialtiesTableSeeder.php
+@@ -26,13 +26,14 @@ public function run()
+         ];
+         foreach($specialties as $specialtyName){
+ 
+-            $specialty = Specialty::create([
+-                'name' => $specialtyName
+-            ]);
+-            $specialty->users()->saveMany(
+-                User::factory(4)->state(['role' => 'doctor'])->make()
+-            );
++            $specialty = Specialty::firstOrCreate(['name' => $specialtyName]);
++
++            // Medicos ficticios solo fuera de produccion (no crear cuentas sin dueno real).
++            if (app()->environment(['local', 'testing'])) {
++                $specialty->users()->saveMany(
++                    User::factory(4)->state(['role' => 'doctor'])->make()
++                );
++            }
+         }
+-        User::find(2)->specialties()->save($specialty);
+     }
+ }
+diff --git a/infra/Vagrantfile b/infra/Vagrantfile
+new file mode 100644
+index 00000000..c6c9ecb6
+--- /dev/null
++++ b/infra/Vagrantfile
+@@ -0,0 +1,66 @@
++# -*- mode: ruby -*-
++# Laboratorio SecOps de CitaMe: dos maquinas virtuales en una red privada.
++#
++#   citame  192.168.56.10  Apache + PHP 8.3 + MySQL + CitaMe + agente Wazuh
++#   wazuh   192.168.56.20  Wazuh manager + indexer + dashboard (todo en uno)
++#
++# Requisitos en la laptop: VirtualBox 7.x y Vagrant 2.4+ (o VMware con el plugin
++# vagrant-vmware-desktop). Uso:
++#   cd infra
++#   vagrant up wazuh      # primero el servidor de monitoreo (tarda ~15 min)
++#   vagrant up citame     # luego la aplicacion; se enrola sola en Wazuh
++#
++# Recursos: 6 vCPU y 12 GB de RAM en total, ~80 GB de disco.
++
++WAZUH_IP  = ENV.fetch("WAZUH_IP",  "192.168.56.20")
++CITAME_IP = ENV.fetch("CITAME_IP", "192.168.56.10")
++BOX       = ENV.fetch("CITAME_BOX", "bento/ubuntu-24.04")
++
++Vagrant.configure("2") do |config|
++  config.vm.box = BOX
++  config.vm.box_check_update = false
++
++  # Nombres de host para que el navegador de la laptop use https://citame.lab
++  hosts = "#{CITAME_IP} citame.lab\n#{WAZUH_IP} wazuh.lab\n"
++  config.vm.provision "hosts", type: "shell", run: "always",
++    inline: "grep -q citame.lab /etc/hosts || printf '#{hosts}' >> /etc/hosts"
++
++  config.vm.define "wazuh" do |w|
++    w.vm.hostname = "wazuh"
++    w.vm.network "private_network", ip: WAZUH_IP
++    w.vm.provider "virtualbox" do |vb|
++      vb.name = "secops-wazuh"
++      vb.cpus = 4
++      vb.memory = 8192
++    end
++    w.vm.provider "vmware_desktop" do |v|
++      v.vmx["numvcpus"] = "4"
++      v.vmx["memsize"] = "8192"
++    end
++    w.vm.synced_folder "..", "/opt/citame-src"
++    w.vm.provision "wazuh", type: "shell",
++      path: "wazuh-server/install.sh",
++      env: { "CITAME_SUBNET" => "192.168.56.0/24", "ALERT_EMAIL" => ENV.fetch("ALERT_EMAIL", "vagrant@localhost"),
++             "MAIL_MODE" => ENV.fetch("MAIL_MODE", "local"),
++             "GMAIL_USER" => ENV.fetch("GMAIL_USER", ""),
++             "GMAIL_APP_PASSWORD" => ENV.fetch("GMAIL_APP_PASSWORD", "") }
++  end
++
++  config.vm.define "citame", primary: true do |c|
++    c.vm.hostname = "citame"
++    c.vm.network "private_network", ip: CITAME_IP
++    c.vm.provider "virtualbox" do |vb|
++      vb.name = "secops-citame"
++      vb.cpus = 2
++      vb.memory = 4096
++    end
++    c.vm.provider "vmware_desktop" do |v|
++      v.vmx["numvcpus"] = "2"
++      v.vmx["memsize"] = "4096"
++    end
++    c.vm.synced_folder "..", "/opt/citame-src"
++    c.vm.provision "citame", type: "shell",
++      path: "citame-server/provision.sh",
++      env: { "WAZUH_MANAGER" => WAZUH_IP, "CITAME_SUBNET" => "192.168.56.0/24" }
++  end
++end
+diff --git a/infra/citame-server/apache/citame.conf b/infra/citame-server/apache/citame.conf
+new file mode 100644
+index 00000000..3669886b
+--- /dev/null
++++ b/infra/citame-server/apache/citame.conf
+@@ -0,0 +1,44 @@
++# CitaMe - sitio solo con HTTPS (Fase 1). __DOMAIN__ se reemplaza en provision.sh
++
++<VirtualHost *:80>
++    ServerName __DOMAIN__
++    # Antes la aplicacion se publicaba sin cifrado en el puerto 80.
++    Redirect permanent / https://__DOMAIN__/
++    ErrorLog ${APACHE_LOG_DIR}/citame_error.log
++    CustomLog ${APACHE_LOG_DIR}/citame_access.log combined
++</VirtualHost>
++
++<VirtualHost *:443>
++    ServerName __DOMAIN__
++    DocumentRoot /var/www/citame/public
++
++    SSLEngine on
++    SSLCertificateFile    /etc/ssl/citame/citame.crt
++    SSLCertificateKeyFile /etc/ssl/citame/citame.key
++    SSLProtocol           -all +TLSv1.2 +TLSv1.3
++    SSLHonorCipherOrder   off
++    SSLSessionTickets     off
++
++    <Directory /var/www/citame/public>
++        Options -Indexes -Includes +FollowSymLinks
++        AllowOverride All
++        Require all granted
++    </Directory>
++
++    # Nada fuera de /public es accesible (protege .env, storage y el codigo)
++    <DirectoryMatch "^/var/www/citame/(?!public)">
++        Require all denied
++    </DirectoryMatch>
++    <FilesMatch "^\.(?!well-known)">
++        Require all denied
++    </FilesMatch>
++
++    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
++    Header always set X-Content-Type-Options "nosniff"
++    Header always set X-Frame-Options "DENY"
++    Header always set Referrer-Policy "strict-origin-when-cross-origin"
++
++    # Registros que lee el agente de Wazuh (reglas Apache 31100+ y regla 100180)
++    ErrorLog ${APACHE_LOG_DIR}/citame_error.log
++    CustomLog ${APACHE_LOG_DIR}/citame_access.log combined
++</VirtualHost>
+diff --git a/infra/citame-server/apache/security-hardening.conf b/infra/citame-server/apache/security-hardening.conf
+new file mode 100644
+index 00000000..3e3ed4e8
+--- /dev/null
++++ b/infra/citame-server/apache/security-hardening.conf
+@@ -0,0 +1,8 @@
++# CitaMe - endurecimiento general de Apache
++ServerTokens Prod
++ServerSignature Off
++TraceEnable Off
++FileETag None
++Timeout 30
++LimitRequestBody 2097152
++Header always unset X-Powered-By
+diff --git a/infra/citame-server/backup.sh b/infra/citame-server/backup.sh
+new file mode 100755
+index 00000000..94e1432c
+--- /dev/null
++++ b/infra/citame-server/backup.sh
+@@ -0,0 +1,29 @@
++#!/usr/bin/env bash
++# Respaldo diario cifrado de la base de datos de CitaMe.
++# Copia local en /var/backups/citame y copia en otro lugar (BACKUP_REMOTE_DIR).
++# En el laboratorio "otro lugar" es la carpeta compartida con la laptop;
++# en produccion debe ser un almacenamiento externo (otro servidor o la nube).
++set -euo pipefail
++LOCAL_DIR=/var/backups/citame
++REMOTE_DIR="${BACKUP_REMOTE_DIR:-/opt/citame-src/backups}"
++KEY_FILE=/root/citame-backup.key
++STAMP=$(date +%Y%m%d-%H%M%S)
++FILE="citame-${STAMP}.sql.gz.enc"
++
++umask 077
++mkdir -p "$LOCAL_DIR"
++[[ -f "$KEY_FILE" ]] || openssl rand -base64 48 > "$KEY_FILE"
++
++mysqldump --protocol=socket -uroot --single-transaction --routines --no-tablespaces citame \
++  | gzip -9 \
++  | openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:${KEY_FILE}" -out "${LOCAL_DIR}/${FILE}"
++
++sha256sum "${LOCAL_DIR}/${FILE}" > "${LOCAL_DIR}/${FILE}.sha256"
++if [[ -d "$(dirname "$REMOTE_DIR")" ]]; then
++  mkdir -p "$REMOTE_DIR" && cp "${LOCAL_DIR}/${FILE}"* "$REMOTE_DIR"/
++fi
++find "$LOCAL_DIR" -name 'citame-*.enc*' -mtime +14 -delete
++logger -t citame-backup "Respaldo OK ${FILE}"
++echo "$(date -Is) respaldo ${FILE}"
++# Restaurar:
++#   openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/root/citame-backup.key -in ARCHIVO | gunzip | mysql citame
+diff --git a/infra/citame-server/deploy.sh b/infra/citame-server/deploy.sh
+new file mode 100755
+index 00000000..6e456534
+--- /dev/null
++++ b/infra/citame-server/deploy.sh
+@@ -0,0 +1,81 @@
++#!/usr/bin/env bash
++# =============================================================================
++# Despliegue de CitaMe (primera vez y actualizaciones).
++#
++# Puertas de seguridad antes de publicar (si alguna falla, el despliegue se corta):
++#   1. composer audit           -> no se publican librerias con fallas conocidas (H4)
++#   2. php artisan test         -> las pruebas de seguridad siguen pasando (H1, H2, H3, H5)
++#   3. security:check-config    -> APP_DEBUG, usuario de BD, APP_KEY filtrada, HTTPS (H5, H6)
++#
++# Uso: sudo bash deploy.sh            (desde la VM; lee el codigo de CITAME_SRC)
++# =============================================================================
++set -euo pipefail
++
++CITAME_SRC="${CITAME_SRC:-/opt/citame-src}"
++CITAME_DIR="${CITAME_DIR:-/var/www/citame}"
++CITAME_DOMAIN="${CITAME_DOMAIN:-citame.lab}"
++SECRETS_FILE="${SECRETS_FILE:-/root/citame-secrets.env}"
++# shellcheck disable=SC1090
++source "$SECRETS_FILE"
++export COMPOSER_ALLOW_SUPERUSER=1
++
++echo "[deploy] Copiando codigo a ${CITAME_DIR}"
++mkdir -p "$CITAME_DIR"
++rsync -a --delete \
++  --exclude .git --exclude vendor --exclude node_modules --exclude .env \
++  --exclude 'storage/logs/*' --exclude 'storage/framework/sessions/*' \
++  --exclude 'storage/framework/cache/*' --exclude 'storage/framework/views/*' \
++  --exclude 'bootstrap/cache/*.php' --exclude infra --exclude build \
++  "$CITAME_SRC"/ "$CITAME_DIR"/
++cd "$CITAME_DIR"
++
++echo "[deploy] Dependencias y puerta 1: composer audit"
++composer install --no-interaction --prefer-dist --no-progress --optimize-autoloader
++composer audit --locked --no-dev
++
++echo "[deploy] Puerta 2: pruebas de seguridad"
++php artisan test --compact
++
++echo "[deploy] Dejando solo dependencias de produccion"
++composer install --no-interaction --prefer-dist --no-progress --no-dev --optimize-autoloader
++
++if [[ ! -f .env ]]; then
++  echo "[deploy] Creando .env seguro con una APP_KEY nueva (H6: nunca reutilizar la del historial)"
++  cp .env.example .env
++  sed -i \
++    -e "s#^APP_URL=.*#APP_URL=https://${CITAME_DOMAIN}#" \
++    -e "s#^DB_PASSWORD=.*#DB_PASSWORD=${DB_APP_PASSWORD}#" \
++    -e "s#^SEED_ADMIN_EMAIL=.*#SEED_ADMIN_EMAIL=admin@${CITAME_DOMAIN}#" \
++    -e "s#^SECURITY_LOG_PATH=.*#SECURITY_LOG_PATH=${CITAME_DIR}/storage/logs/security.log#" \
++    .env
++  php artisan key:generate --force
++  FIRST_DEPLOY=1
++fi
++
++echo "[deploy] Permisos: el codigo es de root, www-data solo escribe en storage y cache"
++chown -R root:root "$CITAME_DIR"
++chown -R www-data:www-data storage bootstrap/cache
++find "$CITAME_DIR" -type d -exec chmod 755 {} +
++find "$CITAME_DIR" -type f -exec chmod 644 {} +
++chown root:www-data .env && chmod 640 .env
++mkdir -p storage/logs && touch storage/logs/security.log storage/logs/laravel.log
++chown www-data:www-data storage/logs/*.log && chmod 640 storage/logs/*.log
++
++echo "[deploy] Migraciones con el usuario citame_migrator (el usuario de la app no puede alterar tablas)"
++DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" php artisan migrate --force
++if [[ "${FIRST_DEPLOY:-0}" == "1" ]]; then
++  DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" \
++    SEED_ADMIN_PASSWORD="$SEED_ADMIN_PASSWORD" php artisan db:seed --force --class=Database\\Seeders\\UsersTableSeeder
++  DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" php artisan db:seed --force --class=Database\\Seeders\\SpecialtiesTableSeeder
++fi
++# H3 en bases que vienen del sistema original
++DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" php artisan security:purge-seed-accounts --force
++
++echo "[deploy] Puerta 3: configuracion de seguridad"
++sudo -u www-data php artisan security:check-config
++
++sudo -u www-data php artisan config:cache
++sudo -u www-data php artisan route:cache
++sudo -u www-data php artisan view:cache
++systemctl reload apache2 2>/dev/null || true
++echo "[deploy] OK"
+diff --git a/infra/citame-server/logrotate-citame b/infra/citame-server/logrotate-citame
+new file mode 100644
+index 00000000..354ebbd7
+--- /dev/null
++++ b/infra/citame-server/logrotate-citame
+@@ -0,0 +1,10 @@
++/var/www/citame/storage/logs/security.log /var/www/citame/storage/logs/laravel.log {
++    daily
++    rotate 30
++    compress
++    delaycompress
++    missingok
++    notifempty
++    create 0640 www-data www-data
++    su www-data www-data
++}
+diff --git a/infra/citame-server/mysql/99-citame-hardening.cnf b/infra/citame-server/mysql/99-citame-hardening.cnf
+new file mode 100644
+index 00000000..d1fa6848
+--- /dev/null
++++ b/infra/citame-server/mysql/99-citame-hardening.cnf
+@@ -0,0 +1,10 @@
++# CitaMe - endurecimiento de MySQL (H5 / capa "red interna")
++[mysqld]
++# La base de datos no escucha en la red: solo la aplicacion local la usa.
++bind-address            = 127.0.0.1
++mysqlx-bind-address     = 127.0.0.1
++local_infile            = 0
++skip_name_resolve       = ON
++# Nivel 3 registra los "Access denied" que Wazuh analiza (reglas MySQL 50100+).
++log_error               = /var/log/mysql/error.log
++log_error_verbosity     = 3
+diff --git a/infra/citame-server/mysql/hardening.sql b/infra/citame-server/mysql/hardening.sql
+new file mode 100644
+index 00000000..7291d353
+--- /dev/null
++++ b/infra/citame-server/mysql/hardening.sql
+@@ -0,0 +1,22 @@
++-- CitaMe - base de datos y usuarios con permisos minimos (hallazgo H5)
++-- El original usaba root sin contrasena. Ahora:
++--   citame_app       -> usado por la aplicacion: solo leer y escribir datos
++--   citame_migrator  -> usado solo durante el despliegue: crear y alterar tablas
++-- Ambos solo pueden conectarse desde localhost.
++
++CREATE DATABASE IF NOT EXISTS citame CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
++
++CREATE USER IF NOT EXISTS 'citame_app'@'localhost' IDENTIFIED BY '__DB_APP_PASSWORD__';
++ALTER USER 'citame_app'@'localhost' IDENTIFIED BY '__DB_APP_PASSWORD__';
++GRANT SELECT, INSERT, UPDATE, DELETE ON citame.* TO 'citame_app'@'localhost';
++
++CREATE USER IF NOT EXISTS 'citame_migrator'@'localhost' IDENTIFIED BY '__DB_MIGRATOR_PASSWORD__';
++ALTER USER 'citame_migrator'@'localhost' IDENTIFIED BY '__DB_MIGRATOR_PASSWORD__';
++GRANT ALL PRIVILEGES ON citame.* TO 'citame_migrator'@'localhost';
++
++-- Limpieza equivalente a mysql_secure_installation
++DELETE FROM mysql.user WHERE User = '';
++DELETE FROM mysql.user WHERE User = 'root' AND Host NOT IN ('localhost', '127.0.0.1', '::1');
++DROP DATABASE IF EXISTS test;
++
++FLUSH PRIVILEGES;
+diff --git a/infra/citame-server/php/99-citame-security.ini b/infra/citame-server/php/99-citame-security.ini
+new file mode 100644
+index 00000000..6a388fd5
+--- /dev/null
++++ b/infra/citame-server/php/99-citame-security.ini
+@@ -0,0 +1,9 @@
++; CitaMe - PHP endurecido
++expose_php = Off
++display_errors = Off
++display_startup_errors = Off
++log_errors = On
++allow_url_include = Off
++session.cookie_httponly = 1
++session.cookie_secure = 1
++session.use_strict_mode = 1
+diff --git a/infra/citame-server/provision.sh b/infra/citame-server/provision.sh
+new file mode 100755
+index 00000000..8e071d2b
+--- /dev/null
++++ b/infra/citame-server/provision.sh
+@@ -0,0 +1,140 @@
++#!/usr/bin/env bash
++# =============================================================================
++# Provision del servidor CitaMe (VM 1) - Ubuntu Server 24.04
++#
++# Fase 1 (corregir y reforzar):
++#   - Apache solo con HTTPS (el puerto 80 redirige), cabeceras de seguridad
++#   - MySQL escuchando solo en 127.0.0.1, usuarios con permisos minimos (H5)
++#   - SSH solo con llaves, sin root
++#   - Firewall UFW, actualizaciones automaticas de seguridad
++# Fase 2 (registrar lo importante): ruta y permisos del security.log
++# Fase 3 (centralizar y vigilar): agente Wazuh enrolado en el grupo "citame"
++#
++# Uso (lo ejecuta Vagrant, o a mano como root):
++#   WAZUH_MANAGER=192.168.56.20 bash provision.sh
++# Variables opcionales:
++#   CITAME_SRC      carpeta con el codigo (por defecto /opt/citame-src)
++#   CITAME_DOMAIN   nombre del sitio (por defecto citame.lab)
++#   CITAME_SUBNET   red desde la que se permite SSH (por defecto 192.168.56.0/24)
++#   SKIP_WAZUH=1    no instalar el agente
++# Es idempotente: se puede volver a ejecutar sin romper nada.
++# =============================================================================
++set -euo pipefail
++
++CITAME_SRC="${CITAME_SRC:-/opt/citame-src}"
++CITAME_DIR="/var/www/citame"
++CITAME_DOMAIN="${CITAME_DOMAIN:-citame.lab}"
++CITAME_SUBNET="${CITAME_SUBNET:-192.168.56.0/24}"
++WAZUH_MANAGER="${WAZUH_MANAGER:-192.168.56.20}"
++SECRETS_FILE="/root/citame-secrets.env"
++HERE="${CITAME_SRC}/infra/citame-server"
++[[ -d "$HERE" ]] || HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++export DEBIAN_FRONTEND=noninteractive
++
++log() { printf '\n\033[1;34m[citame]\033[0m %s\n' "$*"; }
++
++[[ $EUID -eq 0 ]] || { echo "Ejecuta como root (sudo)"; exit 1; }
++
++# ---------------------------------------------------------------------------
++log "1/9 Paquetes base y actualizaciones automaticas de seguridad"
++apt-get update -q
++apt-get -y -q upgrade
++apt-get -y -q install apache2 mysql-server \
++  php8.3 php8.3-cli php8.3-mysql php8.3-mbstring php8.3-xml php8.3-curl php8.3-zip \
++  php8.3-bcmath php8.3-intl php8.3-sqlite3 libapache2-mod-php8.3 \
++  composer git unzip rsync openssl ufw iptables unattended-upgrades acl logrotate
++dpkg-reconfigure -f noninteractive unattended-upgrades
++
++# ---------------------------------------------------------------------------
++log "2/9 Secretos locales (contrasenas de BD y del administrador inicial)"
++if [[ ! -f "$SECRETS_FILE" ]]; then
++  umask 077
++  cat > "$SECRETS_FILE" <<EOF
++DB_APP_PASSWORD=$(openssl rand -base64 30 | tr -d '/+=' | cut -c1-32)
++DB_MIGRATOR_PASSWORD=$(openssl rand -base64 30 | tr -d '/+=' | cut -c1-32)
++SEED_ADMIN_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-18)Aa1!
++EOF
++fi
++# shellcheck disable=SC1090
++source "$SECRETS_FILE"
++
++# ---------------------------------------------------------------------------
++log "3/9 MySQL: solo localhost y usuarios con permisos minimos (H5)"
++install -m 0644 "$HERE/mysql/99-citame-hardening.cnf" /etc/mysql/mysql.conf.d/99-citame-hardening.cnf
++systemctl restart mysql
++sed -e "s/__DB_APP_PASSWORD__/${DB_APP_PASSWORD}/" \
++    -e "s/__DB_MIGRATOR_PASSWORD__/${DB_MIGRATOR_PASSWORD}/" \
++    "$HERE/mysql/hardening.sql" | mysql --protocol=socket -uroot
++
++# ---------------------------------------------------------------------------
++log "4/9 PHP: sin exponer version ni errores"
++install -m 0644 "$HERE/php/99-citame-security.ini" /etc/php/8.3/apache2/conf.d/99-citame-security.ini
++install -m 0644 "$HERE/php/99-citame-security.ini" /etc/php/8.3/cli/conf.d/99-citame-security.ini
++
++# ---------------------------------------------------------------------------
++log "5/9 Despliegue de la aplicacion"
++CITAME_SRC="$CITAME_SRC" CITAME_DIR="$CITAME_DIR" CITAME_DOMAIN="$CITAME_DOMAIN" \
++  SECRETS_FILE="$SECRETS_FILE" bash "$HERE/deploy.sh"
++
++# ---------------------------------------------------------------------------
++log "6/9 Apache solo con HTTPS (Fase 1)"
++CERT_DIR=/etc/ssl/citame
++if [[ ! -f "$CERT_DIR/citame.crt" ]]; then
++  mkdir -p "$CERT_DIR" && chmod 750 "$CERT_DIR"
++  # Certificado autofirmado para el laboratorio. En produccion: Let's Encrypt (certbot).
++  openssl req -x509 -nodes -newkey rsa:3072 -days 825 \
++    -keyout "$CERT_DIR/citame.key" -out "$CERT_DIR/citame.crt" \
++    -subj "/C=PE/L=Lima/O=CitaMe Lab/CN=${CITAME_DOMAIN}" \
++    -addext "subjectAltName=DNS:${CITAME_DOMAIN},IP:$(hostname -I | awk '{print $NF}')"
++  chmod 600 "$CERT_DIR/citame.key"
++fi
++a2enmod -q ssl headers rewrite >/dev/null
++a2dismod -q -f status autoindex >/dev/null 2>&1 || true
++sed "s/__DOMAIN__/${CITAME_DOMAIN}/g" "$HERE/apache/citame.conf" > /etc/apache2/sites-available/citame.conf
++install -m 0644 "$HERE/apache/security-hardening.conf" /etc/apache2/conf-available/citame-hardening.conf
++a2enconf -q citame-hardening >/dev/null
++a2dissite -q 000-default >/dev/null 2>&1 || true
++a2ensite -q citame >/dev/null
++apache2ctl configtest
++systemctl reload apache2
++
++# ---------------------------------------------------------------------------
++log "7/9 SSH solo con llaves y firewall"
++if [[ -s /home/vagrant/.ssh/authorized_keys || -s /root/.ssh/authorized_keys ]] || compgen -G "/home/*/.ssh/authorized_keys" >/dev/null; then
++  install -m 0644 "$HERE/sshd-hardening.conf" /etc/ssh/sshd_config.d/99-citame-hardening.conf
++  sshd -t && systemctl reload ssh
++else
++  echo "AVISO: no hay authorized_keys; no se desactiva el acceso con contrasena para no dejarte fuera."
++fi
++
++ufw --force reset >/dev/null
++ufw default deny incoming
++ufw default allow outgoing
++ufw allow from "$CITAME_SUBNET" to any port 22 proto tcp comment 'SSH solo desde la red del laboratorio'
++ufw allow 80/tcp comment 'Redireccion a HTTPS'
++ufw allow 443/tcp comment 'CitaMe HTTPS'
++# 3306 no se abre: la base de datos no es accesible desde la red (H5 / capa red interna)
++ufw --force enable
++
++# ---------------------------------------------------------------------------
++log "8/9 Rotacion del registro de seguridad y respaldos diarios"
++install -m 0644 "$HERE/logrotate-citame" /etc/logrotate.d/citame
++install -m 0750 "$HERE/backup.sh" /usr/local/sbin/citame-backup
++cat > /etc/cron.d/citame-backup <<'EOF'
++# Respaldo diario de la base de datos (capa de datos de la defensa en profundidad)
++30 2 * * * root /usr/local/sbin/citame-backup >> /var/log/citame-backup.log 2>&1
++EOF
++cat > /etc/cron.d/citame-scheduler <<'EOF'
++* * * * * www-data cd /var/www/citame && php artisan schedule:run >> /dev/null 2>&1
++EOF
++
++# ---------------------------------------------------------------------------
++if [[ "${SKIP_WAZUH:-0}" != "1" ]]; then
++  log "9/9 Agente Wazuh (Fase 3)"
++  WAZUH_MANAGER="$WAZUH_MANAGER" bash "$HERE/wazuh-agent.sh"
++fi
++
++log "Listo."
++echo "  Sitio:        https://${CITAME_DOMAIN}  (agrega '$(hostname -I | awk '{print $NF}') ${CITAME_DOMAIN}' al archivo hosts de tu laptop)"
++echo "  Admin:        $(grep SEED_ADMIN_EMAIL "$CITAME_DIR/.env" | cut -d= -f2)"
++echo "  Contrasenas:  sudo cat ${SECRETS_FILE}"
+diff --git a/infra/citame-server/sshd-hardening.conf b/infra/citame-server/sshd-hardening.conf
+new file mode 100644
+index 00000000..a0a145e9
+--- /dev/null
++++ b/infra/citame-server/sshd-hardening.conf
+@@ -0,0 +1,11 @@
++# CitaMe - SSH solo con llaves (Fase 1: "quitar el acceso al servidor con contrasena")
++PasswordAuthentication no
++KbdInteractiveAuthentication no
++PermitRootLogin no
++PubkeyAuthentication yes
++MaxAuthTries 3
++LoginGraceTime 30
++X11Forwarding no
++AllowAgentForwarding no
++ClientAliveInterval 300
++ClientAliveCountMax 2
+diff --git a/infra/citame-server/wazuh-agent.sh b/infra/citame-server/wazuh-agent.sh
+new file mode 100755
+index 00000000..e54a4f7b
+--- /dev/null
++++ b/infra/citame-server/wazuh-agent.sh
+@@ -0,0 +1,35 @@
++#!/usr/bin/env bash
++# Instala el agente de Wazuh en el servidor CitaMe y lo enrola en el grupo
++# "citame". La configuracion de que registros leer y que archivos vigilar
++# NO vive aqui: el manager la envia (infra/wazuh-server/shared/citame/agent.conf),
++# asi se cambia en un solo lugar y queda versionada en Git.
++set -euo pipefail
++WAZUH_MANAGER="${WAZUH_MANAGER:?Define WAZUH_MANAGER (IP del servidor Wazuh)}"
++WAZUH_REPO="${WAZUH_REPO:-4.x}"
++export DEBIAN_FRONTEND=noninteractive
++
++if ! dpkg -s wazuh-agent >/dev/null 2>&1; then
++  apt-get -y -q install gnupg apt-transport-https curl
++  curl -fsSL https://packages.wazuh.com/key/GPG-KEY-WAZUH \
++    | gpg --dearmor -o /usr/share/keyrings/wazuh.gpg
++  chmod 644 /usr/share/keyrings/wazuh.gpg
++  echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/${WAZUH_REPO}/apt/ stable main" \
++    > /etc/apt/sources.list.d/wazuh.list
++  apt-get update -q
++  WAZUH_MANAGER="$WAZUH_MANAGER" \
++  WAZUH_AGENT_NAME="$(hostname)" \
++  WAZUH_AGENT_GROUP="citame" \
++  WAZUH_REGISTRATION_PASSWORD="${WAZUH_REGISTRATION_PASSWORD:-}" \
++    apt-get -y -q install wazuh-agent
++  # El agente no debe actualizarse a una version mayor que la del manager.
++  apt-mark hold wazuh-agent
++fi
++
++# El agente lee los logs de Apache y MySQL; el de Laravel ya es legible (0640 www-data)
++# porque wazuh-agent corre como root para la lectura de logs.
++systemctl daemon-reload
++systemctl enable --now wazuh-agent
++systemctl restart wazuh-agent
++sleep 5
++grep -E "Connected to the server|Valid key received|ERROR" /var/ossec/logs/ossec.log | tail -5 || true
++echo "[wazuh-agent] Enrolado contra ${WAZUH_MANAGER} en el grupo citame"
+diff --git a/infra/wazuh-server/install.sh b/infra/wazuh-server/install.sh
+new file mode 100755
+index 00000000..af6cdaa0
+--- /dev/null
++++ b/infra/wazuh-server/install.sh
+@@ -0,0 +1,79 @@
++#!/usr/bin/env bash
++# =============================================================================
++# Servidor de monitoreo (VM 2): Wazuh todo en uno + reglas de CitaMe
++#
++# Fase 3 (centralizar y vigilar):
++#   - Wazuh indexer, manager y dashboard en un solo servidor (instalador oficial)
++#   - Grupo de agentes "citame" con configuracion centralizada (agent.conf)
++#   - Reglas propias 100100-100199, avisos por correo y respuesta activa
++#
++# Uso (lo ejecuta Vagrant, o a mano como root):
++#   bash install.sh
++# Variables opcionales:
++#   WAZUH_REPO     rama del instalador (por defecto 4.x)
++#   ALERT_EMAIL    destinatario de los avisos (por defecto vagrant@localhost)
++#   MAIL_MODE      local | gmail  (ver setup-email.sh)
++#   CITAME_SRC     carpeta del repositorio (por defecto /opt/citame-src)
++# Es idempotente: si Wazuh ya esta instalado, solo actualiza reglas y configuracion.
++# =============================================================================
++set -euo pipefail
++
++WAZUH_REPO="${WAZUH_REPO:-4.x}"
++CITAME_SRC="${CITAME_SRC:-/opt/citame-src}"
++HERE="${CITAME_SRC}/infra/wazuh-server"
++[[ -d "$HERE" ]] || HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++WAZUH_IP="${WAZUH_IP:-$(hostname -I | awk '{print $NF}')}"
++OSSEC=/var/ossec
++export DEBIAN_FRONTEND=noninteractive
++
++log() { printf '\n\033[1;35m[wazuh]\033[0m %s\n' "$*"; }
++[[ $EUID -eq 0 ]] || { echo "Ejecuta como root (sudo)"; exit 1; }
++
++log "1/6 Paquetes base"
++apt-get update -q
++apt-get -y -q install curl tar gnupg apt-transport-https ufw unattended-upgrades python3
++
++log "2/6 Instalacion de Wazuh (indexer + manager + dashboard)"
++if [[ ! -d "$OSSEC/bin" ]]; then
++  cd /root
++  curl -fsSLO "https://packages.wazuh.com/${WAZUH_REPO}/wazuh-install.sh"
++  # -a: todo en uno   -i: no cortar si la VM tiene menos recursos que el minimo recomendado
++  bash wazuh-install.sh -a -i | tee /root/wazuh-install.log
++  tar -O -xf wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt > /root/wazuh-passwords.txt
++  chmod 600 /root/wazuh-passwords.txt /root/wazuh-install-files.tar
++  # No actualizar Wazuh sin planificarlo (indexer, manager y agentes deben ir en la misma version)
++  apt-mark hold wazuh-indexer wazuh-manager wazuh-dashboard filebeat >/dev/null 2>&1 || true
++fi
++
++log "3/6 Reglas propias de CitaMe"
++install -o wazuh -g wazuh -m 0660 "$HERE/rules/citame_rules.xml" "$OSSEC/etc/rules/citame_rules.xml"
++
++log "4/6 Grupo de agentes 'citame' y su configuracion centralizada"
++"$OSSEC/bin/agent_groups" -l 2>/dev/null | grep -qw citame || "$OSSEC/bin/agent_groups" -a -g citame -q
++install -o wazuh -g wazuh -m 0660 "$HERE/shared/citame/agent.conf" "$OSSEC/etc/shared/citame/agent.conf"
++"$OSSEC/bin/verify-agent-conf" -f "$OSSEC/etc/shared/citame/agent.conf"
++
++log "5/6 Respuesta activa, lista blanca y correo"
++if ! grep -q "CITAME-SECOPS" "$OSSEC/etc/ossec.conf"; then
++  sed "s/__WAZUH_IP__/${WAZUH_IP}/" "$HERE/ossec-citame.conf" >> "$OSSEC/etc/ossec.conf"
++fi
++bash "$HERE/setup-email.sh"
++
++log "6/6 Firewall del servidor de monitoreo"
++ufw --force reset >/dev/null
++ufw default deny incoming
++ufw default allow outgoing
++ufw allow from "${CITAME_SUBNET:-192.168.56.0/24}" to any port 1514 proto tcp comment 'Agentes Wazuh (eventos)'
++ufw allow from "${CITAME_SUBNET:-192.168.56.0/24}" to any port 1515 proto tcp comment 'Agentes Wazuh (enrolamiento)'
++ufw allow from "${CITAME_SUBNET:-192.168.56.0/24}" to any port 443 proto tcp comment 'Dashboard'
++ufw allow from "${CITAME_SUBNET:-192.168.56.0/24}" to any port 22 proto tcp comment 'SSH'
++ufw --force enable
++
++log "Validando reglas y reiniciando el manager"
++"$OSSEC/bin/wazuh-analysisd" -t
++systemctl restart wazuh-manager
++
++log "Listo."
++echo "  Dashboard:  https://${WAZUH_IP}   usuario: admin"
++echo "  Contrasena: sudo grep -A1 \"'admin'\" /root/wazuh-passwords.txt"
++echo "  Probar reglas: sudo bash ${HERE}/tests/run-logtest.sh"
+diff --git a/infra/wazuh-server/ossec-citame.conf b/infra/wazuh-server/ossec-citame.conf
+new file mode 100644
+index 00000000..72965e07
+--- /dev/null
++++ b/infra/wazuh-server/ossec-citame.conf
+@@ -0,0 +1,19 @@
++<!-- CITAME-SECOPS: bloque agregado por install.sh (no editar a mano en el servidor) -->
++<ossec_config>
++  <global>
++    <!-- Nunca bloquear al propio manager ni a localhost -->
++    <white_list>127.0.0.1</white_list>
++    <white_list>__WAZUH_IP__</white_list>
++  </global>
++
++  <!-- Respuesta automatica: bloquear por 10 minutos la IP que hace fuerza bruta o trafico anormal.
++       Los casos que pueden afectar la atencion de pacientes (citas ajenas, consulta excesiva)
++       NO se automatizan: siguen un playbook ejecutado por una persona. -->
++  <active-response>
++    <disabled>no</disabled>
++    <command>firewall-drop</command>
++    <location>local</location>
++    <rules_id>100104,100110,100181</rules_id>
++    <timeout>600</timeout>
++  </active-response>
++</ossec_config>
+diff --git a/infra/wazuh-server/rules/citame_rules.xml b/infra/wazuh-server/rules/citame_rules.xml
+new file mode 100644
+index 00000000..bf8c34f0
+--- /dev/null
++++ b/infra/wazuh-server/rules/citame_rules.xml
+@@ -0,0 +1,238 @@
++<!--
++  Reglas de deteccion de CitaMe (IDs 100100-100199)
++  Archivo: /var/ossec/etc/rules/citame_rules.xml
++
++  Fuente principal: storage/logs/security.log (JSON, una linea por evento).
++  Campos: app, event, severity, outcome, srcip, user_id, account, role,
++          appointment_id, ability, path, user_agent ...
++
++  Correspondencia con la propuesta (Capitulo 4, d):
++    Intentos masivos de contrasena ...... 100110, 100104  -> bloqueo automatico + aviso
++    Ingreso sospechoso .................. 100111          -> aviso urgente
++    Ingreso con cuentas iniciales ....... 100112          -> aviso urgente
++    Intento de ver citas ajenas ......... 100120, 100121  -> aviso y revisar la cuenta
++    Consulta excesiva de citas .......... 100131          -> aviso por posible robo de datos
++    Cambios en archivos importantes ..... 100170, 100171  -> aviso urgente
++    Ataques a la pagina ................. 100180, 100181  -> aviso (y bloqueo por trafico anormal)
++
++  Niveles: >= 10 se envian por correo (email_alert_level en ossec.conf).
++  Orden: dentro de cada bloque, las reglas con frequency mayor van primero
++  para que Wazuh las evalue antes que las de frequency menor.
++-->
++
++<group name="citame,">
++
++  <!-- ===================== Base ===================== -->
++  <rule id="100100" level="0">
++    <decoded_as>json</decoded_as>
++    <field name="app">^citame$</field>
++    <description>CitaMe: evento de seguridad.</description>
++  </rule>
++
++  <!-- ===================== Autenticacion ===================== -->
++  <rule id="100101" level="3">
++    <if_sid>100100</if_sid>
++    <field name="event">^auth.login.success$</field>
++    <description>CitaMe: inicio de sesion de $(account) desde $(srcip).</description>
++    <group>citame_auth_success,pci_dss_10.2.5,gdpr_IV_32.2,</group>
++  </rule>
++
++  <rule id="100102" level="5">
++    <if_sid>100100</if_sid>
++    <field name="event">^auth.login.failed$</field>
++    <description>CitaMe: inicio de sesion fallido para $(account) desde $(srcip).</description>
++    <mitre><id>T1110</id></mitre>
++    <group>citame_auth_failure,pci_dss_10.2.4,pci_dss_10.2.5,gdpr_IV_32.2,</group>
++  </rule>
++
++  <rule id="100103" level="8">
++    <if_sid>100100</if_sid>
++    <field name="event">^auth.lockout$</field>
++    <description>CitaMe: la aplicacion bloqueo temporalmente el acceso de $(srcip) por exceso de intentos.</description>
++    <mitre><id>T1110</id></mitre>
++    <group>citame_auth_failure,pci_dss_10.2.4,</group>
++  </rule>
++
++  <!-- Cuentas creadas por el seeder original (H3). Deben ir antes de las reglas de frecuencia. -->
++  <rule id="100112" level="12">
++    <if_sid>100101, 100102, 100103</if_sid>
++    <field name="account" type="pcre2">(?i)^(ulloadeifheltsteven@gmail\.com|deifhelt\.ulloa@tecnacional\.edu\.ni|eduardo\.gamez@tecnacional\.edu\.ni)$</field>
++    <description>CitaMe: intento de ingreso con una cuenta inicial del script ($(account)) desde $(srcip).</description>
++    <mitre><id>T1078.001</id></mitre>
++    <options>alert_by_email</options>
++    <group>citame_legacy_account,pci_dss_10.2.4,</group>
++  </rule>
++
++  <!-- Fuerza bruta: mas de 10 fallos desde la misma IP en 2 minutos -> respuesta activa -->
++  <rule id="100110" level="10" frequency="10" timeframe="120" ignore="60">
++    <if_matched_sid>100102</if_matched_sid>
++    <same_srcip />
++    <description>CitaMe: fuerza bruta, $(srcip) acumula 10 inicios de sesion fallidos en 2 minutos. Se bloquea la direccion.</description>
++    <mitre><id>T1110.001</id></mitre>
++    <group>citame_bruteforce,authentication_failures,pci_dss_11.4,</group>
++  </rule>
++
++  <!-- Varios fallos (3 en 5 minutos): base para detectar el ingreso sospechoso -->
++  <rule id="100109" level="6" frequency="3" timeframe="300" ignore="30">
++    <if_matched_sid>100102</if_matched_sid>
++    <same_srcip />
++    <description>CitaMe: varios inicios de sesion fallidos desde $(srcip).</description>
++    <mitre><id>T1110</id></mitre>
++    <group>citame_auth_failures,</group>
++  </rule>
++
++  <!-- Bloqueos repetidos de Laravel desde la misma IP -> respuesta activa -->
++  <rule id="100104" level="10" frequency="3" timeframe="600" ignore="120">
++    <if_matched_sid>100103</if_matched_sid>
++    <same_srcip />
++    <description>CitaMe: $(srcip) fue bloqueado por la aplicacion 3 veces en 10 minutos. Se bloquea la direccion.</description>
++    <mitre><id>T1110</id></mitre>
++    <group>citame_bruteforce,</group>
++  </rule>
++
++  <!-- Ingreso exitoso despues de varios fallos desde la misma IP -->
++  <rule id="100111" level="12" timeframe="600">
++    <if_sid>100101</if_sid>
++    <if_matched_sid>100109</if_matched_sid>
++    <same_srcip />
++    <description>CitaMe: ingreso sospechoso, $(account) entro desde $(srcip) despues de varios intentos fallidos. Revisar la cuenta (Playbook 1).</description>
++    <mitre><id>T1110</id><id>T1078</id></mitre>
++    <options>alert_by_email</options>
++    <group>citame_suspicious_login,pci_dss_10.2.4,</group>
++  </rule>
++
++  <rule id="100105" level="3">
++    <if_sid>100100</if_sid>
++    <field name="event">^auth.logout$|^auth.2fa.success$|^auth.user.registered$</field>
++    <description>CitaMe: evento de sesion $(event) de $(account).</description>
++  </rule>
++
++  <rule id="100106" level="5">
++    <if_sid>100100</if_sid>
++    <field name="event">^auth.password.reset$|^auth.2fa.enabled$</field>
++    <description>CitaMe: cambio de credenciales ($(event)) de $(account).</description>
++    <group>pci_dss_10.2.5,</group>
++  </rule>
++
++  <!-- Segundo factor -->
++  <rule id="100107" level="5">
++    <if_sid>100100</if_sid>
++    <field name="event">^auth.2fa.failed$|^auth.2fa.setup_failed$</field>
++    <description>CitaMe: codigo de segundo factor incorrecto para $(account).</description>
++    <group>citame_2fa_failure,</group>
++  </rule>
++
++  <rule id="100108" level="10" frequency="5" timeframe="300" ignore="120">
++    <if_matched_sid>100107</if_matched_sid>
++    <same_field>user_id</same_field>
++    <description>CitaMe: 5 codigos de segundo factor incorrectos para $(account). La contrasena podria estar comprometida (Playbook 1).</description>
++    <mitre><id>T1111</id></mitre>
++    <group>citame_suspicious_login,</group>
++  </rule>
++
++  <!-- ===================== Citas (H1) ===================== -->
++  <rule id="100120" level="8">
++    <if_sid>100100</if_sid>
++    <field name="event">^appointment.access_denied$</field>
++    <description>CitaMe: $(account) intento $(ability) la cita $(appointment_id), que no le pertenece.</description>
++    <mitre><id>T1078</id></mitre>
++    <group>citame_idor,access_denied,pci_dss_10.2.4,gdpr_IV_32.2,</group>
++  </rule>
++
++  <rule id="100121" level="12" frequency="5" timeframe="300" ignore="300">
++    <if_matched_sid>100120</if_matched_sid>
++    <same_field>user_id</same_field>
++    <description>CitaMe: $(account) intento acceder a 5 o mas citas ajenas en 5 minutos. Revisar la cuenta (Playbook 2).</description>
++    <mitre><id>T1213</id></mitre>
++    <options>alert_by_email</options>
++    <group>citame_idor,</group>
++  </rule>
++
++  <rule id="100130" level="3">
++    <if_sid>100100</if_sid>
++    <field name="event">^appointment.viewed$</field>
++    <description>CitaMe: $(account) consulto la cita $(appointment_id).</description>
++    <group>citame_data_access,gdpr_IV_30.1.g,</group>
++  </rule>
++
++  <rule id="100131" level="10" frequency="30" timeframe="120" ignore="300">
++    <if_matched_sid>100130</if_matched_sid>
++    <same_field>user_id</same_field>
++    <description>CitaMe: consulta excesiva, $(account) abrio 30 citas en 2 minutos. Posible robo de datos.</description>
++    <mitre><id>T1530</id></mitre>
++    <group>citame_data_exfiltration,gdpr_IV_33,</group>
++  </rule>
++
++  <rule id="100132" level="3">
++    <if_sid>100100</if_sid>
++    <field name="event">^appointment.created$|^appointment.cancelled$|^appointment.confirmed$</field>
++    <description>CitaMe: $(event) cita $(appointment_id) por $(account).</description>
++    <group>citame_data_change,pci_dss_10.2.7,</group>
++  </rule>
++
++  <!-- ===================== Administracion y configuracion ===================== -->
++  <rule id="100150" level="12">
++    <if_sid>100100</if_sid>
++    <field name="event">^config.insecure$</field>
++    <description>CitaMe: configuracion insegura detectada: $(details)</description>
++    <options>alert_by_email</options>
++    <group>citame_config,</group>
++  </rule>
++
++  <rule id="100160" level="5">
++    <if_sid>100100</if_sid>
++    <field name="event">^admin.user.</field>
++    <description>CitaMe: $(event) sobre $(target_account) por $(account).</description>
++    <group>citame_admin,pci_dss_10.2.5,</group>
++  </rule>
++
++  <rule id="100161" level="7">
++    <if_sid>100160</if_sid>
++    <field name="event">^admin.user.deleted$|^admin.user.password_changed$</field>
++    <description>CitaMe: $(event) sobre $(target_account) por $(account).</description>
++    <group>citame_admin,pci_dss_10.2.5,</group>
++  </rule>
++
++  <rule id="100162" level="5">
++    <if_sid>100100</if_sid>
++    <field name="event">^security.</field>
++    <description>CitaMe: tarea de seguridad $(event).</description>
++  </rule>
++
++  <!-- ===================== Integridad de archivos (FIM) ===================== -->
++  <rule id="100170" level="12">
++    <if_sid>550, 553, 554</if_sid>
++    <field name="file" type="pcre2">^/var/www/citame/\.env$</field>
++    <description>CitaMe: cambio en el archivo .env (contiene la clave de la aplicacion y la conexion a la base de datos).</description>
++    <mitre><id>T1565.001</id></mitre>
++    <options>alert_by_email</options>
++    <group>citame_fim,pci_dss_11.5,</group>
++  </rule>
++
++  <rule id="100171" level="10">
++    <if_sid>550, 553, 554</if_sid>
++    <field name="file" type="pcre2">^/var/www/citame/(app|config|routes|bootstrap|public)/|^/etc/apache2/|^/etc/mysql/|^/etc/ssh/sshd_config</field>
++    <description>CitaMe: cambio en un archivo de codigo o configuracion: $(file). Confirmar que corresponde a un despliegue.</description>
++    <mitre><id>T1565.001</id></mitre>
++    <group>citame_fim,pci_dss_11.5,</group>
++  </rule>
++
++  <!-- ===================== Ataques web (Apache) ===================== -->
++  <!-- 31103 SQLi, 31104 ataque web comun, 31105 XSS (reglas oficiales de Wazuh) -->
++  <rule id="100180" level="10">
++    <if_sid>31103, 31104, 31105</if_sid>
++    <description>CitaMe: patron de ataque web desde $(srcip) contra $(url).</description>
++    <mitre><id>T1190</id></mitre>
++    <group>citame_web_attack,</group>
++  </rule>
++
++  <!-- Trafico fuera de lo normal: 300 peticiones en 1 minuto desde la misma IP -> respuesta activa -->
++  <rule id="100181" level="10" frequency="300" timeframe="60" ignore="120">
++    <if_matched_group>accesslog</if_matched_group>
++    <same_srcip />
++    <description>CitaMe: trafico anormal, $(srcip) hizo 300 peticiones en 1 minuto. Posible denegacion de servicio. Se bloquea la direccion.</description>
++    <mitre><id>T1498</id></mitre>
++    <group>citame_dos,</group>
++  </rule>
++
++</group>
+diff --git a/infra/wazuh-server/setup-email.sh b/infra/wazuh-server/setup-email.sh
+new file mode 100755
+index 00000000..adeef7fd
+--- /dev/null
++++ b/infra/wazuh-server/setup-email.sh
+@@ -0,0 +1,50 @@
++#!/usr/bin/env bash
++# Avisos por correo de Wazuh (alertas de nivel 10 o mas, y las marcadas con alert_by_email).
++#
++# Wazuh envia el correo a un servidor SMTP sin autenticacion, por eso se usa
++# Postfix en el mismo servidor de monitoreo:
++#   MAIL_MODE=local  (por defecto) el correo queda en el buzon local: sudo mail -f /var/mail/vagrant
++#   MAIL_MODE=gmail  Postfix reenvia por Gmail. Requiere GMAIL_USER y GMAIL_APP_PASSWORD
++#                    (contrasena de aplicacion de Google, no la contrasena normal).
++set -euo pipefail
++MAIL_MODE="${MAIL_MODE:-local}"
++ALERT_EMAIL="${ALERT_EMAIL:-vagrant@localhost}"
++OSSEC=/var/ossec
++export DEBIAN_FRONTEND=noninteractive
++
++debconf-set-selections <<< "postfix postfix/main_mailer_type string 'Internet Site'"
++debconf-set-selections <<< "postfix postfix/mailname string $(hostname -f)"
++apt-get -y -q install postfix mailutils libsasl2-modules
++
++postconf -e "inet_interfaces = loopback-only"
++postconf -e "mydestination = \$myhostname, localhost.\$mydomain, localhost"
++
++if [[ "$MAIL_MODE" == "gmail" ]]; then
++  : "${GMAIL_USER:?Define GMAIL_USER}" "${GMAIL_APP_PASSWORD:?Define GMAIL_APP_PASSWORD}"
++  postconf -e "relayhost = [smtp.gmail.com]:587"
++  postconf -e "smtp_sasl_auth_enable = yes"
++  postconf -e "smtp_sasl_password_maps = hash:/etc/postfix/sasl_passwd"
++  postconf -e "smtp_sasl_security_options = noanonymous"
++  postconf -e "smtp_tls_security_level = encrypt"
++  postconf -e "smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt"
++  umask 077
++  echo "[smtp.gmail.com]:587 ${GMAIL_USER}:${GMAIL_APP_PASSWORD}" > /etc/postfix/sasl_passwd
++  postmap /etc/postfix/sasl_passwd
++  chmod 600 /etc/postfix/sasl_passwd /etc/postfix/sasl_passwd.db
++else
++  postconf -e "relayhost ="
++fi
++systemctl restart postfix
++
++# Configuracion de correo en el bloque <global> y <alerts> principal de ossec.conf
++sed -i \
++  -e "0,/<email_notification>.*<\/email_notification>/s//<email_notification>yes<\/email_notification>/" \
++  -e "0,/<smtp_server>.*<\/smtp_server>/s//<smtp_server>localhost<\/smtp_server>/" \
++  -e "0,/<email_from>.*<\/email_from>/s//<email_from>wazuh@$(hostname -f)<\/email_from>/" \
++  -e "0,/<email_to>.*<\/email_to>/s//<email_to>${ALERT_EMAIL}<\/email_to>/" \
++  -e "0,/<email_maxperhour>.*<\/email_maxperhour>/s//<email_maxperhour>30<\/email_maxperhour>/" \
++  -e "0,/<email_alert_level>.*<\/email_alert_level>/s//<email_alert_level>10<\/email_alert_level>/" \
++  "$OSSEC/etc/ossec.conf"
++
++grep -E "email_notification|smtp_server|email_to|email_alert_level" "$OSSEC/etc/ossec.conf" | head -5
++echo "[email] Modo ${MAIL_MODE}, avisos a ${ALERT_EMAIL}"
+diff --git a/infra/wazuh-server/shared/citame/agent.conf b/infra/wazuh-server/shared/citame/agent.conf
+new file mode 100644
+index 00000000..e9a59350
+--- /dev/null
++++ b/infra/wazuh-server/shared/citame/agent.conf
+@@ -0,0 +1,74 @@
++<!--
++  Configuracion centralizada del grupo "citame".
++  Se copia en el manager a /var/ossec/etc/shared/citame/agent.conf y Wazuh la
++  envia a todos los agentes del grupo. Cambiarla aqui, no en cada servidor.
++-->
++<agent_config>
++
++  <!-- Recoleccion (Fase 3): registros de la aplicacion, del servidor web, de la base de datos y del sistema -->
++  <localfile>
++    <log_format>json</log_format>
++    <location>/var/www/citame/storage/logs/security.log</location>
++    <label key="@source">citame-app</label>
++  </localfile>
++
++  <localfile>
++    <log_format>apache</log_format>
++    <location>/var/log/apache2/citame_access.log</location>
++  </localfile>
++
++  <localfile>
++    <log_format>apache</log_format>
++    <location>/var/log/apache2/citame_error.log</location>
++  </localfile>
++
++  <localfile>
++    <log_format>mysql_log</log_format>
++    <location>/var/log/mysql/error.log</location>
++  </localfile>
++
++  <localfile>
++    <log_format>syslog</log_format>
++    <location>/var/log/auth.log</location>
++  </localfile>
++
++  <localfile>
++    <log_format>syslog</log_format>
++    <location>/var/log/citame-backup.log</location>
++  </localfile>
++
++  <!-- Integridad de archivos: cambios en codigo, configuracion y en el .env con la APP_KEY -->
++  <syscheck>
++    <disabled>no</disabled>
++    <frequency>3600</frequency>
++    <scan_on_start>yes</scan_on_start>
++    <alert_new_files>yes</alert_new_files>
++
++    <!-- .env: sin report_changes para no copiar secretos a las alertas -->
++    <directories realtime="yes" check_all="yes" recursion_level="0" restrict=".env$">/var/www/citame</directories>
++    <directories realtime="yes" check_all="yes" report_changes="yes">/var/www/citame/app,/var/www/citame/config,/var/www/citame/routes,/var/www/citame/bootstrap/app.php,/var/www/citame/public</directories>
++    <directories realtime="yes" check_all="yes" report_changes="yes">/etc/apache2,/etc/mysql,/etc/ssh/sshd_config,/etc/sudoers.d</directories>
++
++    <ignore>/var/www/citame/storage</ignore>
++    <ignore>/var/www/citame/bootstrap/cache</ignore>
++    <ignore>/var/www/citame/vendor</ignore>
++    <ignore type="sregex">.log$|.swp$</ignore>
++  </syscheck>
++
++  <!-- Evaluacion de configuracion (CIS Ubuntu 24.04) que trae Wazuh -->
++  <sca>
++    <enabled>yes</enabled>
++    <scan_on_start>yes</scan_on_start>
++    <interval>12h</interval>
++  </sca>
++
++  <!-- Inventario de paquetes: lo usa el detector de vulnerabilidades del manager -->
++  <wodle name="syscollector">
++    <disabled>no</disabled>
++    <interval>1h</interval>
++    <packages>yes</packages>
++    <os>yes</os>
++    <ports all="no">yes</ports>
++  </wodle>
++
++</agent_config>
+diff --git a/infra/wazuh-server/tests/run-logtest.sh b/infra/wazuh-server/tests/run-logtest.sh
+new file mode 100755
+index 00000000..676c0cf4
+--- /dev/null
++++ b/infra/wazuh-server/tests/run-logtest.sh
+@@ -0,0 +1,52 @@
++#!/usr/bin/env bash
++# Pruebas de las reglas de CitaMe con wazuh-logtest (deteccion como codigo).
++# Ejecutar en el servidor Wazuh despues de cada cambio en citame_rules.xml:
++#   sudo bash run-logtest.sh
++# Cada caso envia uno o mas eventos en la misma sesion y verifica la regla
++# que dispara el ULTIMO evento. Devuelve 1 si algun caso falla.
++set -uo pipefail
++LOGTEST=/var/ossec/bin/wazuh-logtest
++pass=0; fail=0
++
++ev() { # ev EVENTO SRCIP CUENTA [extra-json]
++  printf '{"timestamp":"2026-11-28T12:00:00.000-05:00","app":"citame","event":"%s","severity":"warning","outcome":"failure","srcip":"%s","account":"%s","user_id":%s%s}\n' \
++    "$1" "$2" "$3" "${USER_ID:-7}" "${4:-}"
++}
++
++check() { # check "descripcion" REGLA_ESPERADA <<< "eventos"
++  local name="$1" expected="$2" input out got
++  input="$(cat)"
++  out="$(printf '%s\n' "$input" | "$LOGTEST" 2>&1)"
++  got="$(printf '%s\n' "$out" | grep -oP "id: '\K[0-9]+" | tail -1)"
++  if [[ "$got" == "$expected" ]]; then
++    printf '  \033[32mOK\033[0m   %-58s regla %s\n' "$name" "$got"; pass=$((pass+1))
++  else
++    printf '  \033[31mFALLA\033[0m %-57s esperada %s, obtenida %s\n' "$name" "$expected" "${got:-ninguna}"; fail=$((fail+1))
++  fi
++}
++
++echo "Reglas de CitaMe"
++check "login exitoso"                 100101 <<< "$(ev auth.login.success 10.0.0.5 ana@citame.lab)"
++check "login fallido"                 100102 <<< "$(ev auth.login.failed 10.0.0.5 ana@citame.lab)"
++check "bloqueo de Laravel"            100103 <<< "$(ev auth.lockout 10.0.0.5 ana@citame.lab)"
++check "cuenta inicial del seeder"     100112 <<< "$(ev auth.login.failed 10.0.0.6 eduardo.gamez@tecnacional.edu.ni)"
++check "varios fallos (3)"             100109 <<< "$(for i in 1 2 3; do ev auth.login.failed 10.0.0.7 "u$i@citame.lab"; done)"
++check "fuerza bruta (10 fallos)"      100110 <<< "$(for i in $(seq 1 10); do ev auth.login.failed 10.0.0.8 "u$i@citame.lab"; done)"
++check "ingreso tras varios fallos"    100111 <<< "$(for i in 1 2 3; do ev auth.login.failed 10.0.0.9 ana@citame.lab; done; ev auth.login.success 10.0.0.9 ana@citame.lab)"
++check "bloqueos repetidos (3)"        100104 <<< "$(for i in 1 2 3; do ev auth.lockout 10.0.0.10 ana@citame.lab; done)"
++check "2FA incorrecto"                100107 <<< "$(ev auth.2fa.failed 10.0.0.11 medico@citame.lab)"
++check "2FA incorrecto x5"             100108 <<< "$(for i in $(seq 1 5); do ev auth.2fa.failed 10.0.0.11 medico@citame.lab; done)"
++check "cita ajena"                    100120 <<< "$(ev appointment.access_denied 10.0.0.12 pac@citame.lab ',"ability":"view","appointment_id":33')"
++check "citas ajenas x5"               100121 <<< "$(for i in $(seq 1 5); do ev appointment.access_denied 10.0.0.12 pac@citame.lab ",\"ability\":\"view\",\"appointment_id\":$i"; done)"
++check "consulta de cita"              100130 <<< "$(ev appointment.viewed 10.0.0.13 med@citame.lab ',"appointment_id":5')"
++check "consulta excesiva (30)"        100131 <<< "$(for i in $(seq 1 30); do ev appointment.viewed 10.0.0.13 med@citame.lab ",\"appointment_id\":$i"; done)"
++check "configuracion insegura"        100150 <<< "$(ev config.insecure 127.0.0.1 '' ',"details":"APP_DEBUG=true"')"
++check "usuario eliminado"             100161 <<< "$(ev admin.user.deleted 10.0.0.14 admin@citame.lab ',"target_account":"x@citame.lab"')"
++
++echo "Apache (reglas oficiales elevadas por CitaMe)"
++check "inyeccion SQL en la URL"       100180 <<< '192.168.56.1 - - [28/Nov/2026:12:00:00 -0500] "GET /miscitas?id=1%27%20UNION%20SELECT%20password%20FROM%20users-- HTTP/1.1" 403 512 "-" "Mozilla/5.0"'
++check "XSS en la URL"                 100180 <<< '192.168.56.1 - - [28/Nov/2026:12:00:01 -0500] "GET /login?q=%3Cscript%3Ealert(1)%3C/script%3E HTTP/1.1" 200 512 "-" "Mozilla/5.0"'
++
++echo
++echo "Resultado: ${pass} OK, ${fail} con falla"
++[[ $fail -eq 0 ]]
+diff --git a/scripts/devsecops/scan-local.sh b/scripts/devsecops/scan-local.sh
+index e5984109..d6a0b784 100755
+--- a/scripts/devsecops/scan-local.sh
++++ b/scripts/devsecops/scan-local.sh
+@@ -21,12 +21,12 @@ docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:latest fs --format cycloned
+   --output build/security/sbom.cdx.json --exit-code 0 .
+ 
+ echo "== 4/4 Pruebas de seguridad"
+-php artisan test
++vendor/bin/phpunit
+ 
+ if [[ "${1:-}" == "sonar" ]]; then
+   echo "== Extra: SonarQube (requiere SONAR_TOKEN y SonarQube en http://localhost:9000)"
+   : "${SONAR_TOKEN:?Define SONAR_TOKEN}"
+-  mkdir -p build && php artisan test --coverage-clover build/coverage.xml --log-junit build/junit.xml || true
++  mkdir -p build && vendor/bin/phpunit --coverage-clover build/coverage.xml --log-junit build/junit.xml || true
+   docker run --rm --network host -e SONAR_HOST_URL=http://localhost:9000 -e SONAR_TOKEN \
+     -v "$PWD:/usr/src" sonarsource/sonar-scanner-cli:latest
+ fi
+diff --git a/scripts/simulate-attacks.sh b/scripts/simulate-attacks.sh
+new file mode 100755
+index 00000000..bd489ca1
+--- /dev/null
++++ b/scripts/simulate-attacks.sh
+@@ -0,0 +1,92 @@
++#!/usr/bin/env bash
++# =============================================================================
++# Simulacion de ataques para la demostracion del laboratorio SecOps de CitaMe.
++# Ejecutar DESDE LA LAPTOP (Git Bash en Windows, o cualquier terminal Linux/macOS),
++# nunca contra un sistema que no sea el laboratorio propio.
++#
++#   bash scripts/simulate-attacks.sh <escenario>
++#
++# Escenarios y regla de Wazuh que deben disparar:
++#   legacy     ingreso con cuentas iniciales del seeder original  -> 100112
++#   idor       paciente intenta abrir citas ajenas                 -> 100120 / 100121
++#   exfil      paciente abre 35 citas en menos de 2 minutos        -> 100131
++#   web        URLs con inyeccion SQL y XSS                        -> 100180
++#   suspicious 3 fallos y luego ingreso correcto                   -> 100109 / 100111
++#   brute      12 contrasenas incorrectas                          -> 100110 + BLOQUEO 10 min
++#   dos        350 peticiones en menos de 1 minuto                 -> 100181 + BLOQUEO 10 min
++#
++# "brute" y "dos" bloquean la IP de tu laptop durante 10 minutos (respuesta activa):
++# dejalos para el final de la demo.
++#
++# Variables: TARGET (por defecto https://citame.lab), ATTACKER_EMAIL / ATTACKER_PASSWORD
++# (cuenta paciente.atacante creada por DemoLabSeeder), VICTIM_IDS (ids de citas de la victima).
++# =============================================================================
++set -uo pipefail
++TARGET="${TARGET:-https://citame.lab}"
++JAR="$(mktemp)"
++trap 'rm -f "$JAR"' EXIT
++C=(curl -sk -o /dev/null -c "$JAR" -b "$JAR" -A "CitaMe-SecOps-Lab/1.0")
++
++csrf() { curl -sk -c "$JAR" -b "$JAR" "$TARGET/login" | grep -o 'name="_token" value="[^"]*"' | head -1 | sed 's/.*value="//;s/"$//'; }
++
++login() { # login EMAIL PASSWORD -> imprime codigo HTTP y destino
++  local token; token="$(csrf)"
++  curl -sk -c "$JAR" -b "$JAR" -o /dev/null -w '%{http_code} -> %{redirect_url}\n' \
++    --data-urlencode "_token=${token}" --data-urlencode "email=$1" --data-urlencode "password=$2" \
++    "$TARGET/login"
++}
++
++need_attacker() {
++  : "${ATTACKER_EMAIL:?Define ATTACKER_EMAIL (salida de DemoLabSeeder)}"
++  : "${ATTACKER_PASSWORD:?Define ATTACKER_PASSWORD (salida de DemoLabSeeder)}"
++  rm -f "$JAR"; login "$ATTACKER_EMAIL" "$ATTACKER_PASSWORD"
++}
++
++case "${1:-}" in
++  legacy)
++    for email in ulloadeifheltsteven@gmail.com deifhelt.ulloa@tecnacional.edu.ni; do
++      echo -n "Probando cuenta inicial $email: "; login "$email" "$email"
++    done ;;
++
++  idor)
++    need_attacker
++    for id in ${VICTIM_IDS:-1 2 3 4 5 6}; do
++      echo -n "GET /miscitas/$id -> "
++      curl -sk -c "$JAR" -b "$JAR" -o /dev/null -w '%{http_code}\n' "$TARGET/miscitas/$id"
++    done
++    echo "Esperado: 403 en todas (antes de la correccion H1 devolvia 200)." ;;
++
++  exfil)
++    need_attacker
++    ids=$(curl -sk -c "$JAR" -b "$JAR" "$TARGET/miscitas" | grep -o '/miscitas/[0-9]*/cancel' | grep -o '[0-9]*' | sort -un | head -35)
++    [[ -n "$ids" ]] || ids=$(seq 11 45)
++    n=0; for id in $ids; do "${C[@]}" "$TARGET/miscitas/$id"; n=$((n+1)); done
++    echo "Se abrieron $n citas en pocos segundos." ;;
++
++  web)
++    for path in "/login?email=admin%27%20OR%201%3D1--" \
++                "/miscitas?id=1%27%20UNION%20SELECT%20password%20FROM%20users--" \
++                "/login?q=%3Cscript%3Ealert(document.cookie)%3C/script%3E" \
++                "/../../../../etc/passwd" ; do
++      echo -n "GET $path -> "; curl -sk --path-as-is -o /dev/null -w '%{http_code}\n' "$TARGET$path"
++    done ;;
++
++  suspicious)
++    : "${ATTACKER_EMAIL:?}" "${ATTACKER_PASSWORD:?}"
++    for i in 1 2 3; do echo -n "Fallo $i: "; rm -f "$JAR"; login "$ATTACKER_EMAIL" "incorrecta-$i"; done
++    echo -n "Ingreso correcto: "; rm -f "$JAR"; login "$ATTACKER_EMAIL" "$ATTACKER_PASSWORD" ;;
++
++  brute)
++    echo "AVISO: tu IP quedara bloqueada 10 minutos por la respuesta activa de Wazuh."
++    for i in $(seq 1 12); do echo -n "Intento $i: "; rm -f "$JAR"; login "usuario$i@citame.lab" "Clave$i!"; done
++    echo -n "Comprobando bloqueo (deberia fallar por tiempo de espera): "
++    curl -sk -o /dev/null -m 5 -w '%{http_code}\n' "$TARGET/login" || echo "sin respuesta: IP bloqueada" ;;
++
++  dos)
++    echo "AVISO: tu IP quedara bloqueada 10 minutos."
++    seq 1 350 | xargs -P 25 -I{} curl -sk -o /dev/null -m 5 "$TARGET/login?r={}"
++    echo -n "Comprobando bloqueo: "; curl -sk -o /dev/null -m 5 -w '%{http_code}\n' "$TARGET/login" || echo "sin respuesta: IP bloqueada" ;;
++
++  *)
++    sed -n '2,25p' "$0"; exit 1 ;;
++esac
+diff --git a/tests/Feature/Security/AuthenticationLoggingTest.php b/tests/Feature/Security/AuthenticationLoggingTest.php
+index 0cf59f60..f10f5bc8 100644
+--- a/tests/Feature/Security/AuthenticationLoggingTest.php
++++ b/tests/Feature/Security/AuthenticationLoggingTest.php
+@@ -15,7 +15,7 @@ public function test_login_fallido_se_registra_sin_la_contrasena(): void
+ 
+         $failed = $this->securityEvents('auth.login.failed');
+         $this->assertCount(1, $failed);
+-        $this->assertSame('ana@citame.test', $failed[0]['user']);
++        $this->assertSame('ana@citame.test', $failed[0]['account']);
+         $this->assertSame('10.0.0.66', $failed[0]['srcip']);
+         $this->assertSame('failure', $failed[0]['outcome']);
+         $this->assertTrue($failed[0]['user_exists']);
+diff --git a/tests/Unit/PasswordGeneratorTest.php b/tests/Unit/PasswordGeneratorTest.php
+new file mode 100644
+index 00000000..a78373ca
+--- /dev/null
++++ b/tests/Unit/PasswordGeneratorTest.php
+@@ -0,0 +1,23 @@
++<?php
++
++namespace Tests\Unit;
++
++use App\Support\PasswordGenerator;
++use Illuminate\Support\Facades\Validator;
++use Illuminate\Validation\Rules\Password;
++use Tests\TestCase;
++
++class PasswordGeneratorTest extends TestCase
++{
++    public function test_las_contrasenas_generadas_cumplen_la_politica(): void
++    {
++        for ($i = 0; $i < 200; $i++) {
++            $password = PasswordGenerator::make();
++            $this->assertSame(16, strlen($password));
++            $this->assertTrue(
++                Validator::make(['p' => $password], ['p' => Password::defaults()])->passes(),
++                "No cumple la politica: {$password}"
++            );
++        }
++    }
++}
+-- 
+2.43.0
+

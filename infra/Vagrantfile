@@ -1,0 +1,66 @@
+# -*- mode: ruby -*-
+# Laboratorio SecOps de CitaMe: dos maquinas virtuales en una red privada.
+#
+#   citame  192.168.56.10  Apache + PHP 8.3 + MySQL + CitaMe + agente Wazuh
+#   wazuh   192.168.56.20  Wazuh manager + indexer + dashboard (todo en uno)
+#
+# Requisitos en la laptop: VirtualBox 7.x y Vagrant 2.4+ (o VMware con el plugin
+# vagrant-vmware-desktop). Uso:
+#   cd infra
+#   vagrant up wazuh      # primero el servidor de monitoreo (tarda ~15 min)
+#   vagrant up citame     # luego la aplicacion; se enrola sola en Wazuh
+#
+# Recursos: 6 vCPU y 12 GB de RAM en total, ~80 GB de disco.
+
+WAZUH_IP  = ENV.fetch("WAZUH_IP",  "192.168.56.20")
+CITAME_IP = ENV.fetch("CITAME_IP", "192.168.56.10")
+BOX       = ENV.fetch("CITAME_BOX", "bento/ubuntu-24.04")
+
+Vagrant.configure("2") do |config|
+  config.vm.box = BOX
+  config.vm.box_check_update = false
+
+  # Nombres de host para que el navegador de la laptop use https://citame.lab
+  hosts = "#{CITAME_IP} citame.lab\n#{WAZUH_IP} wazuh.lab\n"
+  config.vm.provision "hosts", type: "shell", run: "always",
+    inline: "grep -q citame.lab /etc/hosts || printf '#{hosts}' >> /etc/hosts"
+
+  config.vm.define "wazuh" do |w|
+    w.vm.hostname = "wazuh"
+    w.vm.network "private_network", ip: WAZUH_IP
+    w.vm.provider "virtualbox" do |vb|
+      vb.name = "secops-wazuh"
+      vb.cpus = 4
+      vb.memory = 8192
+    end
+    w.vm.provider "vmware_desktop" do |v|
+      v.vmx["numvcpus"] = "4"
+      v.vmx["memsize"] = "8192"
+    end
+    w.vm.synced_folder "..", "/opt/citame-src"
+    w.vm.provision "wazuh", type: "shell",
+      path: "wazuh-server/install.sh",
+      env: { "CITAME_SUBNET" => "192.168.56.0/24", "ALERT_EMAIL" => ENV.fetch("ALERT_EMAIL", "vagrant@localhost"),
+             "MAIL_MODE" => ENV.fetch("MAIL_MODE", "local"),
+             "GMAIL_USER" => ENV.fetch("GMAIL_USER", ""),
+             "GMAIL_APP_PASSWORD" => ENV.fetch("GMAIL_APP_PASSWORD", "") }
+  end
+
+  config.vm.define "citame", primary: true do |c|
+    c.vm.hostname = "citame"
+    c.vm.network "private_network", ip: CITAME_IP
+    c.vm.provider "virtualbox" do |vb|
+      vb.name = "secops-citame"
+      vb.cpus = 2
+      vb.memory = 4096
+    end
+    c.vm.provider "vmware_desktop" do |v|
+      v.vmx["numvcpus"] = "2"
+      v.vmx["memsize"] = "4096"
+    end
+    c.vm.synced_folder "..", "/opt/citame-src"
+    c.vm.provision "citame", type: "shell",
+      path: "citame-server/provision.sh",
+      env: { "WAZUH_MANAGER" => WAZUH_IP, "CITAME_SUBNET" => "192.168.56.0/24" }
+  end
+end

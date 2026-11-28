@@ -1,0 +1,27 @@
+# Configuracion de gitleaks para CitaMe (hallazgo H6).
+# Se usan las reglas por defecto y solo se excluyen rutas sin secretos reales.
+title = "CitaMe gitleaks"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Excepciones revisadas"
+paths = [
+  '''vendor/''',
+  '''node_modules/''',
+  '''public/js/''',
+  '''composer\.lock''',
+  '''package-lock\.json''',
+]
+# Commits del repositorio original que publicaron .env con APP_KEY.
+# La clave fue ROTADA (ver docs/hallazgos/H6-clave-expuesta.md) y
+# security:check-config bloquea su reutilizacion. Se mantienen aqui para
+# que el escaneo de todo el historial no falle por un riesgo ya tratado.
+# Cualquier secreto NUEVO sigue rompiendo el pipeline.
+commits = [
+  "66dd07041bf251c9325b662db3a2dff718f0255e",
+  "f7028576a1f5f2b20f078061147215d306576c51",
+  "3637c6806c23ff49bbb2d2d7a026d00dc98240ac",
+  "a07626313f03656086ea6b04e06aadf9c684e49b",
+]

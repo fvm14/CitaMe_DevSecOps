@@ -1,0 +1,231 @@
+<!--
+  Reglas de deteccion de CitaMe (IDs 100100-100199)
+  Archivo: /var/ossec/etc/rules/citame_rules.xml
+
+  Fuente principal: storage/logs/security.log (JSON, una linea por evento).
+  Campos: app, event, severity, outcome, srcip, user_id, account, role,
+          appointment_id, ability, path, user_agent ...
+
+  Correspondencia con la propuesta (Capitulo 4, d):
+    Intentos masivos de contrasena ...... 100110, 100104  -> bloqueo automatico + aviso
+    Ingreso sospechoso .................. 100111          -> aviso urgente
+    Ingreso con cuentas iniciales ....... 100112          -> aviso urgente
+    Intento de ver citas ajenas ......... 100120, 100121  -> aviso y revisar la cuenta
+    Consulta excesiva de citas .......... 100131          -> aviso por posible robo de datos
+    Cambios en archivos importantes ..... 100170, 100171  -> aviso urgente
+    Ataques a la pagina ................. 100180, 100181  -> aviso (y bloqueo por trafico anormal)
+
+  Niveles: >= 10 se envian por correo (email_alert_level en ossec.conf).
+  Orden: dentro de cada bloque, las reglas con frequency mayor van primero
+  para que Wazuh las evalue antes que las de frequency menor.
+-->
+
+<group name="citame,">
+
+  <!-- ===================== Base ===================== -->
+  <rule id="100100" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="app">^citame$</field>
+    <description>CitaMe: evento de seguridad.</description>
+  </rule>
+
+  <!-- ===================== Autenticacion ===================== -->
+  <rule id="100101" level="3">
+    <if_sid>100100</if_sid>
+    <field name="event">^auth.login.success$</field>
+    <description>CitaMe: inicio de sesion de $(account) desde $(srcip).</description>
+    <group>citame_auth_success,pci_dss_10.2.5,gdpr_IV_32.2,</group>
+  </rule>
+
+  <rule id="100102" level="5">
+    <if_sid>100100</if_sid>
+    <field name="event">^auth.login.failed$</field>
+    <description>CitaMe: inicio de sesion fallido para $(account) desde $(srcip).</description>
+    <mitre><id>T1110</id></mitre>
+    <group>citame_auth_failure,pci_dss_10.2.4,pci_dss_10.2.5,gdpr_IV_32.2,</group>
+  </rule>
+
+  <rule id="100103" level="8">
+    <if_sid>100100</if_sid>
+    <field name="event">^auth.lockout$</field>
+    <description>CitaMe: la aplicacion bloqueo temporalmente el acceso de $(srcip) por exceso de intentos.</description>
+    <mitre><id>T1110</id></mitre>
+    <group>citame_auth_failure,pci_dss_10.2.4,</group>
+  </rule>
+
+  <!-- Cuentas creadas por el seeder original (H3). Deben ir antes de las reglas de frecuencia. -->
+  <rule id="100112" level="12">
+    <if_sid>100101, 100102, 100103</if_sid>
+    <field name="account" type="pcre2">(?i)^(ulloadeifheltsteven@gmail\.com|deifhelt\.ulloa@tecnacional\.edu\.ni|eduardo\.gamez@tecnacional\.edu\.ni)$</field>
+    <description>CitaMe: intento de ingreso con una cuenta inicial del script ($(account)) desde $(srcip).</description>
+    <mitre><id>T1078.001</id></mitre>
+    <options>alert_by_email</options>
+    <group>citame_legacy_account,pci_dss_10.2.4,</group>
+  </rule>
+
+  <!-- Fuerza bruta: mas de 10 fallos desde la misma IP en 2 minutos -> respuesta activa -->
+  <!-- Varios fallos (3 en 5 minutos): base para detectar el ingreso sospechoso -->
+
+  <rule id="100110" level="10" frequency="10" timeframe="120" ignore="60">
+    <if_matched_sid>100102</if_matched_sid>
+    <same_srcip />
+    <description>CitaMe: fuerza bruta, $(srcip) acumula 10 inicios de sesion fallidos en 2 minutos. Se bloquea la direccion.</description>
+    <mitre><id>T1110.001</id></mitre>
+    <group>citame_bruteforce,authentication_failures,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- Bloqueos repetidos de Laravel desde la misma IP -> respuesta activa -->
+  <rule id="100104" level="10" frequency="3" timeframe="600" ignore="120">
+    <if_matched_sid>100103</if_matched_sid>
+    <same_srcip />
+    <description>CitaMe: $(srcip) fue bloqueado por la aplicacion 3 veces en 10 minutos. Se bloquea la direccion.</description>
+    <mitre><id>T1110</id></mitre>
+    <group>citame_bruteforce,</group>
+  </rule>
+
+  <!-- Ingreso exitoso despues de varios fallos desde la misma IP -->
+  <rule id="100111" level="12" frequency="3" timeframe="600">
+    <if_sid>100101</if_sid>
+    <if_matched_sid>100102</if_matched_sid>
+    <same_srcip />
+    <description>CitaMe: ingreso sospechoso, $(account) entro desde $(srcip) despues de varios intentos fallidos. Revisar la cuenta (Playbook 1).</description>
+    <mitre><id>T1110</id><id>T1078</id></mitre>
+    <options>alert_by_email</options>
+    <group>citame_suspicious_login,pci_dss_10.2.4,</group>
+  </rule>
+
+  <rule id="100105" level="3">
+    <if_sid>100100</if_sid>
+    <field name="event">^auth.logout$|^auth.2fa.success$|^auth.user.registered$</field>
+    <description>CitaMe: evento de sesion $(event) de $(account).</description>
+  </rule>
+
+  <rule id="100106" level="5">
+    <if_sid>100100</if_sid>
+    <field name="event">^auth.password.reset$|^auth.2fa.enabled$</field>
+    <description>CitaMe: cambio de credenciales ($(event)) de $(account).</description>
+    <group>pci_dss_10.2.5,</group>
+  </rule>
+
+  <!-- Segundo factor -->
+  <rule id="100107" level="5">
+    <if_sid>100100</if_sid>
+    <field name="event">^auth.2fa.failed$|^auth.2fa.setup_failed$</field>
+    <description>CitaMe: codigo de segundo factor incorrecto para $(account).</description>
+    <group>citame_2fa_failure,</group>
+  </rule>
+
+  <rule id="100108" level="10" frequency="5" timeframe="300" ignore="120">
+    <if_matched_sid>100107</if_matched_sid>
+    <same_field>user_id</same_field>
+    <description>CitaMe: 5 codigos de segundo factor incorrectos para $(account). La contrasena podria estar comprometida (Playbook 1).</description>
+    <mitre><id>T1111</id></mitre>
+    <group>citame_suspicious_login,</group>
+  </rule>
+
+  <!-- ===================== Citas (H1) ===================== -->
+  <rule id="100120" level="8">
+    <if_sid>100100</if_sid>
+    <field name="event">^appointment.access_denied$</field>
+    <description>CitaMe: $(account) intento $(ability) la cita $(appointment_id), que no le pertenece.</description>
+    <mitre><id>T1078</id></mitre>
+    <group>citame_idor,access_denied,pci_dss_10.2.4,gdpr_IV_32.2,</group>
+  </rule>
+
+  <rule id="100121" level="12" frequency="5" timeframe="300" ignore="300">
+    <if_matched_sid>100120</if_matched_sid>
+    <same_field>user_id</same_field>
+    <description>CitaMe: $(account) intento acceder a 5 o mas citas ajenas en 5 minutos. Revisar la cuenta (Playbook 2).</description>
+    <mitre><id>T1213</id></mitre>
+    <options>alert_by_email</options>
+    <group>citame_idor,</group>
+  </rule>
+
+  <rule id="100130" level="3">
+    <if_sid>100100</if_sid>
+    <field name="event">^appointment.viewed$</field>
+    <description>CitaMe: $(account) consulto la cita $(appointment_id).</description>
+    <group>citame_data_access,gdpr_IV_30.1.g,</group>
+  </rule>
+
+  <rule id="100131" level="10" frequency="30" timeframe="120" ignore="300">
+    <if_matched_sid>100130</if_matched_sid>
+    <same_field>user_id</same_field>
+    <description>CitaMe: consulta excesiva, $(account) abrio 30 citas en 2 minutos. Posible robo de datos.</description>
+    <mitre><id>T1530</id></mitre>
+    <group>citame_data_exfiltration,gdpr_IV_33,</group>
+  </rule>
+
+  <rule id="100132" level="3">
+    <if_sid>100100</if_sid>
+    <field name="event">^appointment.created$|^appointment.cancelled$|^appointment.confirmed$</field>
+    <description>CitaMe: $(event) cita $(appointment_id) por $(account).</description>
+    <group>citame_data_change,pci_dss_10.2.7,</group>
+  </rule>
+
+  <!-- ===================== Administracion y configuracion ===================== -->
+  <rule id="100150" level="12">
+    <if_sid>100100</if_sid>
+    <field name="event">^config.insecure$</field>
+    <description>CitaMe: configuracion insegura detectada: $(details)</description>
+    <options>alert_by_email</options>
+    <group>citame_config,</group>
+  </rule>
+
+  <rule id="100160" level="5">
+    <if_sid>100100</if_sid>
+    <field name="event">^admin.user.</field>
+    <description>CitaMe: $(event) sobre $(target_account) por $(account).</description>
+    <group>citame_admin,pci_dss_10.2.5,</group>
+  </rule>
+
+  <rule id="100161" level="7">
+    <if_sid>100160</if_sid>
+    <field name="event">^admin.user.deleted$|^admin.user.password_changed$</field>
+    <description>CitaMe: $(event) sobre $(target_account) por $(account).</description>
+    <group>citame_admin,pci_dss_10.2.5,</group>
+  </rule>
+
+  <rule id="100162" level="5">
+    <if_sid>100100</if_sid>
+    <field name="event">^security.</field>
+    <description>CitaMe: tarea de seguridad $(event).</description>
+  </rule>
+
+  <!-- ===================== Integridad de archivos (FIM) ===================== -->
+  <rule id="100170" level="12">
+    <if_sid>550, 553, 554</if_sid>
+    <field name="file" type="pcre2">^/var/www/citame/\.env$</field>
+    <description>CitaMe: cambio en el archivo .env (contiene la clave de la aplicacion y la conexion a la base de datos).</description>
+    <mitre><id>T1565.001</id></mitre>
+    <options>alert_by_email</options>
+    <group>citame_fim,pci_dss_11.5,</group>
+  </rule>
+
+  <rule id="100171" level="10">
+    <if_sid>550, 553, 554</if_sid>
+    <field name="file" type="pcre2">^/var/www/citame/(app|config|routes|bootstrap|public)/|^/etc/apache2/|^/etc/mysql/|^/etc/ssh/sshd_config</field>
+    <description>CitaMe: cambio en un archivo de codigo o configuracion: $(file). Confirmar que corresponde a un despliegue.</description>
+    <mitre><id>T1565.001</id></mitre>
+    <group>citame_fim,pci_dss_11.5,</group>
+  </rule>
+
+  <!-- ===================== Ataques web (Apache) ===================== -->
+  <!-- 31103 SQLi, 31104 ataque web comun, 31105 XSS (reglas oficiales de Wazuh) -->
+  <rule id="100180" level="10">
+    <if_sid>31103, 31104, 31105</if_sid>
+    <description>CitaMe: patron de ataque web desde $(srcip) contra $(url).</description>
+    <mitre><id>T1190</id></mitre>
+    <group>citame_web_attack,</group>
+  </rule>
+
+  <!-- Trafico fuera de lo normal: 300 peticiones en 1 minuto desde la misma IP -> respuesta activa -->
+  <rule id="100181" level="10" frequency="300" timeframe="60" ignore="120">
+    <if_matched_group>accesslog</if_matched_group>
+    <same_srcip />
+    <description>CitaMe: trafico anormal, $(srcip) hizo 300 peticiones en 1 minuto. Posible denegacion de servicio. Se bloquea la direccion.</description>
+    <mitre><id>T1498</id></mitre>
+    <group>citame_dos,</group>
+  </rule>
+
+</group>

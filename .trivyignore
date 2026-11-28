@@ -1,0 +1,3 @@
+# Una linea por CVE aceptado, siempre con justificacion y fecha de revision.
+# Ejemplo:
+# CVE-2099-0000  # no se usa la funcion afectada; revisar 2027-01-31 (Desarrollador)

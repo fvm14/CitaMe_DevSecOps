@@ -1,0 +1,17 @@
+# Configuracion de Trivy (H4: dependencias; H6: secretos; IaC: Dockerfile/compose)
+severity:
+  - HIGH
+  - CRITICAL
+scan:
+  scanners:
+    - vuln
+    - secret
+    - misconfig
+  skip-dirs:
+    - vendor
+    - node_modules
+    - storage
+pkg:
+  include-dev-deps: false
+exit-code: 1
+ignorefile: .trivyignore

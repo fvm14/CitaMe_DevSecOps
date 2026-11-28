@@ -1,0 +1,10 @@
+# CitaMe - endurecimiento de MySQL (H5 / capa "red interna")
+[mysqld]
+# La base de datos no escucha en la red: solo la aplicacion local la usa.
+bind-address            = 127.0.0.1
+mysqlx-bind-address     = 127.0.0.1
+local_infile            = 0
+skip_name_resolve       = ON
+# Nivel 3 registra los "Access denied" que Wazuh analiza (reglas MySQL 50100+).
+log_error               = /var/log/mysql/error.log
+log_error_verbosity     = 3

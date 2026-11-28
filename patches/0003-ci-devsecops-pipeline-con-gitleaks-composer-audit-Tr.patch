@@ -1,0 +1,438 @@
+From 9ce5819f7fadc20c1c688e0f77259317cb39d740 Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 11:57:21 -0500
+Subject: [PATCH 3/5] ci(devsecops): pipeline con gitleaks, composer audit,
+ Trivy, PHPUnit, SonarQube y ZAP
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ .github/dependabot.yml          |  20 ++++
+ .github/workflows/devsecops.yml | 180 ++++++++++++++++++++++++++++++++
+ .gitignore                      |   1 +
+ .gitleaks.toml                  |  27 +++++
+ .trivyignore                    |   3 +
+ .zap/rules.tsv                  |   5 +
+ composer.json                   |   8 ++
+ scripts/devsecops/scan-local.sh |  34 ++++++
+ scripts/hooks/pre-commit        |  26 +++++
+ sonar-project.properties        |  10 ++
+ trivy.yaml                      |  17 +++
+ 11 files changed, 331 insertions(+)
+ create mode 100644 .github/dependabot.yml
+ create mode 100644 .github/workflows/devsecops.yml
+ create mode 100644 .gitleaks.toml
+ create mode 100644 .trivyignore
+ create mode 100644 .zap/rules.tsv
+ create mode 100755 scripts/devsecops/scan-local.sh
+ create mode 100755 scripts/hooks/pre-commit
+ create mode 100644 sonar-project.properties
+ create mode 100644 trivy.yaml
+
+diff --git a/.github/dependabot.yml b/.github/dependabot.yml
+new file mode 100644
+index 00000000..db86c91f
+--- /dev/null
++++ b/.github/dependabot.yml
+@@ -0,0 +1,20 @@
++version: 2
++updates:
++  - package-ecosystem: composer
++    directory: "/"
++    schedule:
++      interval: weekly
++      day: monday
++      time: "08:00"
++      timezone: America/Lima
++    open-pull-requests-limit: 5
++    labels: [dependencies, security]
++  - package-ecosystem: npm
++    directory: "/"
++    schedule:
++      interval: weekly
++    open-pull-requests-limit: 3
++  - package-ecosystem: github-actions
++    directory: "/"
++    schedule:
++      interval: monthly
+diff --git a/.github/workflows/devsecops.yml b/.github/workflows/devsecops.yml
+new file mode 100644
+index 00000000..53e5e5df
+--- /dev/null
++++ b/.github/workflows/devsecops.yml
+@@ -0,0 +1,180 @@
++# Pipeline DevSecOps de CitaMe
++#
++#   secretos  ->  dependencias (SCA)  ->  pruebas  ->  SAST (SonarQube)  ->  DAST (ZAP)
++#
++# Cada etapa corresponde a un control de la propuesta:
++#   gitleaks        H6  secretos en el repositorio
++#   composer audit  H4  librerias PHP con fallas conocidas
++#   Trivy           H4/H6 vulnerabilidades, secretos y configuracion (IaC)
++#   PHPUnit         H1/H2/H3/H5 pruebas de seguridad como regresion
++#   SonarQube       revision de codigo antes de cada cambio
++#   ZAP baseline    revision dinamica de la aplicacion levantada
++#
++# Si una etapa bloqueante falla, el cambio no se puede fusionar (proteger la
++# rama main y marcar estos jobs como "required status checks").
++
++name: devsecops
++
++on:
++  push:
++    branches: [main, secops]
++  pull_request:
++  schedule:
++    # Revision semanal de dependencias aunque no haya cambios (lunes 07:13 Lima)
++    - cron: "13 12 * * 1"
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++concurrency:
++  group: devsecops-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  secrets:
++    name: Secretos (gitleaks)
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          fetch-depth: 0
++      - name: gitleaks sobre todo el historial
++        run: |
++          docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:latest \
++            detect --source /repo --config /repo/.gitleaks.toml \
++            --redact --report-format sarif --report-path /repo/gitleaks.sarif --exit-code 1
++      - uses: actions/upload-artifact@v4
++        if: always()
++        with:
++          name: gitleaks-report
++          path: gitleaks.sarif
++
++  sca:
++    name: Dependencias (composer audit + Trivy)
++    runs-on: ubuntu-latest
++    permissions:
++      contents: read
++      security-events: write
++    steps:
++      - uses: actions/checkout@v4
++      - uses: shivammathur/setup-php@v2
++        with:
++          php-version: "8.3"
++          tools: composer:v2
++          coverage: none
++      - name: composer validate
++        run: composer validate --strict
++      - name: composer audit (bloquea si hay advisories)
++        run: composer audit --locked --no-dev --format=table
++      - name: Trivy (vulnerabilidades, secretos, configuracion)
++        uses: aquasecurity/trivy-action@0.28.0
++        with:
++          scan-type: fs
++          scan-ref: .
++          trivy-config: trivy.yaml
++          format: sarif
++          output: trivy.sarif
++      - name: Publicar resultados en GitHub Code Scanning
++        if: always()
++        uses: github/codeql-action/upload-sarif@v3
++        with:
++          sarif_file: trivy.sarif
++          category: trivy
++      - name: SBOM CycloneDX (inventario de librerias)
++        uses: aquasecurity/trivy-action@0.28.0
++        with:
++          scan-type: fs
++          scan-ref: .
++          format: cyclonedx
++          output: sbom.cdx.json
++          exit-code: "0"
++      - uses: actions/upload-artifact@v4
++        with:
++          name: sbom
++          path: sbom.cdx.json
++
++  tests:
++    name: Pruebas de seguridad (PHPUnit)
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: shivammathur/setup-php@v2
++        with:
++          php-version: "8.3"
++          extensions: mbstring, pdo_sqlite, sqlite3, bcmath
++          coverage: pcov
++      - name: Instalar dependencias
++        run: composer install --no-interaction --prefer-dist --no-progress
++      - name: Sintaxis PHP
++        run: find app config routes database tests -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
++      - name: Ejecutar pruebas
++        run: |
++          mkdir -p build storage/logs
++          php artisan test --coverage-clover build/coverage.xml --log-junit build/junit.xml
++      - name: Verificar que la APP_KEY filtrada se detecta (H6)
++        run: |
++          APP_KEY='base64:SZ9GXm9sVMS2y1xRxzIk/F1xwJyY/ey5rFAECgQdZs0=' DB_CONNECTION=sqlite DB_DATABASE=:memory: \
++            php artisan security:check-config && exit 1 || echo "OK: la clave filtrada fue rechazada"
++      - uses: actions/upload-artifact@v4
++        with:
++          name: test-reports
++          path: build/
++
++  sast:
++    name: SAST (SonarQube)
++    runs-on: ubuntu-latest
++    needs: tests
++    # Requiere los secretos SONAR_TOKEN y SONAR_HOST_URL (SonarQube propio o SonarCloud)
++    if: ${{ vars.SONAR_ENABLED == 'true' }}
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          fetch-depth: 0
++      - uses: actions/download-artifact@v4
++        with:
++          name: test-reports
++          path: build/
++      - uses: SonarSource/sonarqube-scan-action@v4
++        env:
++          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
++          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
++      - name: Quality Gate
++        uses: SonarSource/sonarqube-quality-gate-action@v1
++        timeout-minutes: 5
++        env:
++          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
++          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
++
++  dast:
++    name: DAST (OWASP ZAP baseline)
++    runs-on: ubuntu-latest
++    needs: tests
++    steps:
++      - uses: actions/checkout@v4
++      - uses: shivammathur/setup-php@v2
++        with:
++          php-version: "8.3"
++          extensions: mbstring, pdo_sqlite, sqlite3
++          coverage: none
++      - name: Levantar CitaMe con datos de prueba
++        run: |
++          composer install --no-interaction --prefer-dist --no-progress
++          cp .env.example .env
++          sed -i 's/^APP_ENV=.*/APP_ENV=local/; s/^DB_CONNECTION=.*/DB_CONNECTION=sqlite/; s#^DB_DATABASE=.*#DB_DATABASE='"$PWD"'/database/ci.sqlite#; s#^SECURITY_LOG_PATH=.*#SECURITY_LOG_PATH='"$PWD"'/storage/logs/security.log#; s#^APP_URL=.*#APP_URL=http://localhost:8000#; s/^SESSION_SECURE_COOKIE=.*/SESSION_SECURE_COOKIE=false/'
++          touch database/ci.sqlite
++          php artisan key:generate --force
++          php artisan migrate --seed --force
++          php artisan serve --host=0.0.0.0 --port=8000 > /tmp/serve.log 2>&1 &
++          sleep 5 && curl -fsS http://localhost:8000/login > /dev/null
++      - name: ZAP baseline
++        uses: zaproxy/action-baseline@v0.14.0
++        with:
++          target: http://localhost:8000
++          rules_file_name: .zap/rules.tsv
++          fail_action: false
++          allow_issue_writing: false
++          artifact_name: zap-report
++      - name: Evidencia del registro de seguridad generado durante el escaneo
++        if: always()
++        run: tail -n 20 storage/logs/security.log || true
+diff --git a/.gitignore b/.gitignore
+index c15f8b66..702db09c 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -15,3 +15,4 @@ yarn-error.log
+ /.vscode
+ .phpunit.cache
+ /storage/logs/*.log
++/build
+diff --git a/.gitleaks.toml b/.gitleaks.toml
+new file mode 100644
+index 00000000..caf4e996
+--- /dev/null
++++ b/.gitleaks.toml
+@@ -0,0 +1,27 @@
++# Configuracion de gitleaks para CitaMe (hallazgo H6).
++# Se usan las reglas por defecto y solo se excluyen rutas sin secretos reales.
++title = "CitaMe gitleaks"
++
++[extend]
++useDefault = true
++
++[allowlist]
++description = "Excepciones revisadas"
++paths = [
++  '''vendor/''',
++  '''node_modules/''',
++  '''public/js/''',
++  '''composer\.lock''',
++  '''package-lock\.json''',
++]
++# Commits del repositorio original que publicaron .env con APP_KEY.
++# La clave fue ROTADA (ver docs/hallazgos/H6-clave-expuesta.md) y
++# security:check-config bloquea su reutilizacion. Se mantienen aqui para
++# que el escaneo de todo el historial no falle por un riesgo ya tratado.
++# Cualquier secreto NUEVO sigue rompiendo el pipeline.
++commits = [
++  "66dd07041bf251c9325b662db3a2dff718f0255e",
++  "f7028576a1f5f2b20f078061147215d306576c51",
++  "3637c6806c23ff49bbb2d2d7a026d00dc98240ac",
++  "a07626313f03656086ea6b04e06aadf9c684e49b",
++]
+diff --git a/.trivyignore b/.trivyignore
+new file mode 100644
+index 00000000..1d992380
+--- /dev/null
++++ b/.trivyignore
+@@ -0,0 +1,3 @@
++# Una linea por CVE aceptado, siempre con justificacion y fecha de revision.
++# Ejemplo:
++# CVE-2099-0000  # no se usa la funcion afectada; revisar 2027-01-31 (Desarrollador)
+diff --git a/.zap/rules.tsv b/.zap/rules.tsv
+new file mode 100644
+index 00000000..4733eef7
+--- /dev/null
++++ b/.zap/rules.tsv
+@@ -0,0 +1,5 @@
++10038	WARN	(Content Security Policy no definida: pendiente por dependencias CDN del tema Argon)
++10020	FAIL	(X-Frame-Options ausente)
++10021	FAIL	(X-Content-Type-Options ausente)
++10054	WARN	(Cookie sin SameSite)
++10010	WARN	(Cookie sin HttpOnly)
+diff --git a/composer.json b/composer.json
+index 42289fd0..d66de010 100644
+--- a/composer.json
++++ b/composer.json
+@@ -52,6 +52,14 @@
+         ],
+         "test": [
+             "@php artisan test"
++        ],
++        "hooks:install": [
++            "git config core.hooksPath scripts/hooks"
++        ],
++        "security": [
++            "@composer audit --locked",
++            "@php artisan test",
++            "@php artisan security:check-config"
+         ]
+     },
+     "extra": {
+diff --git a/scripts/devsecops/scan-local.sh b/scripts/devsecops/scan-local.sh
+new file mode 100755
+index 00000000..e5984109
+--- /dev/null
++++ b/scripts/devsecops/scan-local.sh
+@@ -0,0 +1,34 @@
++#!/usr/bin/env bash
++# Ejecuta en tu laptop (con Docker) las mismas revisiones del pipeline.
++# Uso: scripts/devsecops/scan-local.sh [sonar]
++# Los reportes quedan en build/security/.
++set -euo pipefail
++cd "$(dirname "$0")/../.."
++mkdir -p build/security
++
++echo "== 1/4 gitleaks (secretos en todo el historial)"
++docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:latest \
++  detect --source /repo --config /repo/.gitleaks.toml --redact \
++  --report-format json --report-path /repo/build/security/gitleaks.json
++
++echo "== 2/4 composer audit (librerias PHP)"
++composer audit --locked --no-dev | tee build/security/composer-audit.txt
++
++echo "== 3/4 Trivy (vulnerabilidades, secretos, configuracion)"
++docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:latest fs --config trivy.yaml \
++  --format table --output build/security/trivy.txt . || { cat build/security/trivy.txt; exit 1; }
++docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:latest fs --format cyclonedx \
++  --output build/security/sbom.cdx.json --exit-code 0 .
++
++echo "== 4/4 Pruebas de seguridad"
++php artisan test
++
++if [[ "${1:-}" == "sonar" ]]; then
++  echo "== Extra: SonarQube (requiere SONAR_TOKEN y SonarQube en http://localhost:9000)"
++  : "${SONAR_TOKEN:?Define SONAR_TOKEN}"
++  mkdir -p build && php artisan test --coverage-clover build/coverage.xml --log-junit build/junit.xml || true
++  docker run --rm --network host -e SONAR_HOST_URL=http://localhost:9000 -e SONAR_TOKEN \
++    -v "$PWD:/usr/src" sonarsource/sonar-scanner-cli:latest
++fi
++
++echo "Listo. Reportes en build/security/"
+diff --git a/scripts/hooks/pre-commit b/scripts/hooks/pre-commit
+new file mode 100755
+index 00000000..5e1393de
+--- /dev/null
++++ b/scripts/hooks/pre-commit
+@@ -0,0 +1,26 @@
++#!/usr/bin/env bash
++# Hook pre-commit de CitaMe: evita subir secretos y codigo PHP roto.
++# Instalar con: composer run hooks:install   (o: git config core.hooksPath scripts/hooks)
++set -euo pipefail
++
++staged=$(git diff --cached --name-only --diff-filter=ACM)
++
++# 1. Nunca subir archivos .env reales
++if echo "$staged" | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$' >/dev/null; then
++  echo "[pre-commit] Bloqueado: estas intentando subir un archivo .env" >&2
++  exit 1
++fi
++
++# 2. Sintaxis PHP de los archivos modificados
++for f in $(echo "$staged" | grep -E '\.php$' || true); do
++  php -l "$f" >/dev/null || { echo "[pre-commit] Error de sintaxis en $f" >&2; exit 1; }
++done
++
++# 3. Secretos en lo que se va a commitear (gitleaks local o en Docker)
++if command -v gitleaks >/dev/null 2>&1; then
++  gitleaks protect --staged --config .gitleaks.toml --redact
++elif command -v docker >/dev/null 2>&1; then
++  docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:latest protect --staged --source /repo --config /repo/.gitleaks.toml --redact
++else
++  echo "[pre-commit] Aviso: instala gitleaks o Docker para revisar secretos" >&2
++fi
+diff --git a/sonar-project.properties b/sonar-project.properties
+new file mode 100644
+index 00000000..ba6b2126
+--- /dev/null
++++ b/sonar-project.properties
+@@ -0,0 +1,10 @@
++sonar.projectKey=citame-secops
++sonar.projectName=CitaMe SecOps
++sonar.sourceEncoding=UTF-8
++sonar.sources=app,config,routes,resources/views,database
++sonar.tests=tests
++sonar.exclusions=vendor/**,node_modules/**,public/**,storage/**,bootstrap/cache/**
++sonar.php.coverage.reportPaths=build/coverage.xml
++sonar.php.tests.reportPath=build/junit.xml
++# El Quality Gate bloquea el merge si aparecen vulnerabilidades o security hotspots sin revisar.
++sonar.qualitygate.wait=true
+diff --git a/trivy.yaml b/trivy.yaml
+new file mode 100644
+index 00000000..3911c1bf
+--- /dev/null
++++ b/trivy.yaml
+@@ -0,0 +1,17 @@
++# Configuracion de Trivy (H4: dependencias; H6: secretos; IaC: Dockerfile/compose)
++severity:
++  - HIGH
++  - CRITICAL
++scan:
++  scanners:
++    - vuln
++    - secret
++    - misconfig
++  skip-dirs:
++    - vendor
++    - node_modules
++    - storage
++pkg:
++  include-dev-deps: false
++exit-code: 1
++ignorefile: .trivyignore
+-- 
+2.43.0
+

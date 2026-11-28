@@ -1,0 +1,22 @@
+* text=auto
+
+*.blade.php diff=html
+*.css diff=css
+*.html diff=html
+*.md diff=markdown
+*.php diff=php
+
+/.github export-ignore
+CHANGELOG.md export-ignore
+
+# Scripts y configuracion del laboratorio siempre con fin de linea LF
+# (en Windows, CRLF rompe bash dentro de las VMs)
+*.sh text eol=lf
+*.conf text eol=lf
+*.cnf text eol=lf
+*.ini text eol=lf
+*.xml text eol=lf
+*.sql text eol=lf
+Vagrantfile text eol=lf
+infra/** text eol=lf
+scripts/hooks/* text eol=lf

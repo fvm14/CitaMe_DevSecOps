@@ -1,0 +1,2124 @@
+From 52bd3e95a943a87b58fee4866cf2017684fec952 Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 11:55:43 -0500
+Subject: [PATCH 2/5] feat(security): corregir H1, H2, H3, H5, H6 y agregar 2FA
+
+- H1: AppointmentPolicy en ver, cancelar y confirmar citas
+- H2: canal security en JSON (login, fallos, bloqueos, citas, accesos denegados, auditoria de usuarios)
+- H3: seeder sin contrasenas predecibles, politica de contrasenas, TOTP para admin y medico, comando de purga
+- H5: .env.example seguro y comando security:check-config
+- H6: deteccion de la APP_KEY filtrada en el historial
+- Cabeceras de seguridad, AuthenticateSession y limites de frecuencia
+- 23 pruebas de seguridad
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ .env.example                                  |  69 +++++-----
+ app/Console/Commands/CheckSecurityConfig.php  |  74 ++++++++++
+ app/Console/Commands/PurgeSeedAccounts.php    |  45 +++++++
+ .../Controllers/Admin/DoctorController.php    |   8 +-
+ .../Controllers/Admin/PatientController.php   |   6 +-
+ .../Controllers/AppointmentController.php     |  36 ++++-
+ .../Controllers/Auth/RegisterController.php   |   2 +-
+ .../Controllers/Auth/TwoFactorController.php  | 107 +++++++++++++++
+ .../EnsureTwoFactorAuthenticated.php          |  33 +++++
+ app/Http/Middleware/SecurityHeaders.php       |  36 +++++
+ app/Listeners/LogAuthenticationEvents.php     |  74 ++++++++++
+ app/Logging/SecurityJsonFormatter.php         |  42 ++++++
+ app/Models/User.php                           |  20 ++-
+ app/Observers/UserAuditObserver.php           |  44 ++++++
+ app/Policies/AppointmentPolicy.php            |  39 ++++++
+ app/Providers/AppServiceProvider.php          |  28 ++--
+ app/Providers/AuthServiceProvider.php         |  33 +++--
+ app/Providers/EventServiceProvider.php        |  34 +++--
+ app/Support/PasswordGenerator.php             |  21 +++
+ app/Support/SecurityLog.php                   |  68 ++++++++++
+ config/logging.php                            |  10 ++
+ config/security.php                           |  33 +++++
+ database/factories/UserFactory.php            |   2 +-
+ ..._add_two_factor_columns_to_users_table.php |  24 ++++
+ database/seeders/UsersTableSeeder.php         |  94 +++++++------
+ .../views/auth/two-factor/challenge.blade.php |  38 ++++++
+ .../views/auth/two-factor/setup.blade.php     |  37 +++++
+ resources/views/doctors/create.blade.php      |   2 +-
+ resources/views/patients/create.blade.php     |   2 +-
+ routes/web.php                                | 127 ++++++++++--------
+ tests/Concerns/ReadsSecurityLog.php           |  32 +++++
+ .../Security/AppointmentAuthorizationTest.php |  96 +++++++++++++
+ .../Security/AuthenticationLoggingTest.php    |  76 +++++++++++
+ tests/Feature/Security/ConfigurationTest.php  |  92 +++++++++++++
+ tests/Feature/Security/SecurityTestCase.php   |  62 +++++++++
+ tests/Feature/Security/TwoFactorTest.php      |  57 ++++++++
+ 36 files changed, 1419 insertions(+), 184 deletions(-)
+ create mode 100644 app/Console/Commands/CheckSecurityConfig.php
+ create mode 100644 app/Console/Commands/PurgeSeedAccounts.php
+ create mode 100644 app/Http/Controllers/Auth/TwoFactorController.php
+ create mode 100644 app/Http/Middleware/EnsureTwoFactorAuthenticated.php
+ create mode 100644 app/Http/Middleware/SecurityHeaders.php
+ create mode 100644 app/Listeners/LogAuthenticationEvents.php
+ create mode 100644 app/Logging/SecurityJsonFormatter.php
+ create mode 100644 app/Observers/UserAuditObserver.php
+ create mode 100644 app/Policies/AppointmentPolicy.php
+ create mode 100644 app/Support/PasswordGenerator.php
+ create mode 100644 app/Support/SecurityLog.php
+ create mode 100644 config/security.php
+ create mode 100644 database/migrations/2026_11_28_000001_add_two_factor_columns_to_users_table.php
+ create mode 100644 resources/views/auth/two-factor/challenge.blade.php
+ create mode 100644 resources/views/auth/two-factor/setup.blade.php
+ create mode 100644 tests/Concerns/ReadsSecurityLog.php
+ create mode 100644 tests/Feature/Security/AppointmentAuthorizationTest.php
+ create mode 100644 tests/Feature/Security/AuthenticationLoggingTest.php
+ create mode 100644 tests/Feature/Security/ConfigurationTest.php
+ create mode 100644 tests/Feature/Security/SecurityTestCase.php
+ create mode 100644 tests/Feature/Security/TwoFactorTest.php
+
+diff --git a/.env.example b/.env.example
+index b7becbac..7b2c82c5 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,52 +1,55 @@
+-APP_NAME=Laravel
+-APP_ENV=local
++# ---------------------------------------------------------------------------
++# CitaMe - plantilla de entorno con valores seguros por defecto (H5)
++# Copiar a .env, completar los valores marcados y ejecutar:
++#   php artisan key:generate && php artisan security:check-config
++# Nunca subir .env al repositorio (gitleaks lo bloquea en pre-commit y CI).
++# ---------------------------------------------------------------------------
++APP_NAME=CitaMe
++APP_ENV=production
+ APP_KEY=
+-APP_DEBUG=true
+-APP_URL=http://localhost
++APP_DEBUG=false
++APP_URL=https://citame.lab
++APP_TIMEZONE=America/Lima
+ 
+ LOG_CHANNEL=stack
++LOG_LEVEL=info
+ LOG_DEPRECATIONS_CHANNEL=null
+-LOG_LEVEL=debug
++# Archivo JSON de eventos de seguridad que lee el agente de Wazuh
++SECURITY_LOG_PATH=/var/www/citame/storage/logs/security.log
+ 
++# Usuario propio con permisos minimos (nunca root). Ver infra/citame-server/mysql-hardening.sql
+ DB_CONNECTION=mysql
+ DB_HOST=127.0.0.1
+ DB_PORT=3306
+-DB_DATABASE=laravel
+-DB_USERNAME=root
+-DB_PASSWORD=
++DB_DATABASE=citame
++DB_USERNAME=citame_app
++DB_PASSWORD=CAMBIAR_POR_CONTRASENA_LARGA
++
++SESSION_DRIVER=file
++SESSION_LIFETIME=60
++SESSION_SECURE_COOKIE=true
++SESSION_EXPIRE_ON_CLOSE=true
+ 
+-BROADCAST_DRIVER=log
+ CACHE_DRIVER=file
+-FILESYSTEM_DRIVER=local
++CACHE_STORE=file
+ QUEUE_CONNECTION=sync
+-SESSION_DRIVER=file
+-SESSION_LIFETIME=120
++BROADCAST_DRIVER=log
++FILESYSTEM_DRIVER=local
+ 
+-MEMCACHED_HOST=127.0.0.1
++# Segundo factor para administradores y medicos
++TWO_FACTOR_ENFORCE=true
++TWO_FACTOR_ROLES=admin,doctor
++TWO_FACTOR_ISSUER=CitaMe
+ 
+-REDIS_HOST=127.0.0.1
+-REDIS_PASSWORD=null
+-REDIS_PORT=6379
++# Administrador inicial (solo se usa en php artisan db:seed)
++SEED_ADMIN_EMAIL=admin@citame.lab
++SEED_ADMIN_PASSWORD=
+ 
+ MAIL_MAILER=smtp
+-MAIL_HOST=mailhog
+-MAIL_PORT=1025
++MAIL_HOST=127.0.0.1
++MAIL_PORT=25
+ MAIL_USERNAME=null
+ MAIL_PASSWORD=null
+ MAIL_ENCRYPTION=null
+-MAIL_FROM_ADDRESS=null
++MAIL_FROM_ADDRESS=no-reply@citame.lab
+ MAIL_FROM_NAME="${APP_NAME}"
+-
+-AWS_ACCESS_KEY_ID=
+-AWS_SECRET_ACCESS_KEY=
+-AWS_DEFAULT_REGION=us-east-1
+-AWS_BUCKET=
+-AWS_USE_PATH_STYLE_ENDPOINT=false
+-
+-PUSHER_APP_ID=
+-PUSHER_APP_KEY=
+-PUSHER_APP_SECRET=
+-PUSHER_APP_CLUSTER=mt1
+-
+-MIX_PUSHER_APP_KEY="${PUSHER_APP_KEY}"
+-MIX_PUSHER_APP_CLUSTER="${PUSHER_APP_CLUSTER}"
+diff --git a/app/Console/Commands/CheckSecurityConfig.php b/app/Console/Commands/CheckSecurityConfig.php
+new file mode 100644
+index 00000000..cbbd9cc0
+--- /dev/null
++++ b/app/Console/Commands/CheckSecurityConfig.php
+@@ -0,0 +1,74 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Support\SecurityLog;
++use Illuminate\Console\Command;
++
++/**
++ * Verifica la configuracion insegura descrita en H5 y H6.
++ * Se ejecuta en cada despliegue (deploy.sh) y en el pipeline.
++ * Devuelve codigo 1 si encuentra algun problema, para cortar el despliegue.
++ */
++class CheckSecurityConfig extends Command
++{
++    protected $signature = 'security:check-config {--production : Aplica las reglas de produccion aunque APP_ENV sea otro}
++                            {--connection= : Conexion de base de datos a revisar (por defecto la configurada)}';
++
++    protected $description = 'Revisa APP_DEBUG, usuario de base de datos, APP_KEY filtrada, HTTPS y cookies';
++
++    public function handle(): int
++    {
++        $production = $this->option('production') || app()->environment('production');
++        $db = config('database.connections.'.($this->option('connection') ?: config('database.default')));
++        $problems = [];
++
++        $key = (string) config('app.key');
++        if ($key === '') {
++            $problems[] = 'APP_KEY esta vacia (php artisan key:generate).';
++        } elseif (in_array(hash('sha256', $key), config('security.leaked_app_key_sha256'), true)) {
++            $problems[] = 'APP_KEY coincide con la clave publicada en el historial de Git (H6). Genera una nueva.';
++        }
++
++        if ($production) {
++            if (config('app.debug')) {
++                $problems[] = 'APP_DEBUG=true en produccion (H5).';
++            }
++            if (($db['driver'] ?? null) === 'mysql') {
++                if (($db['username'] ?? '') === 'root') {
++                    $problems[] = 'La aplicacion se conecta a MySQL como root (H5). Usa un usuario con permisos minimos.';
++                }
++                if (($db['password'] ?? '') === '') {
++                    $problems[] = 'La conexion a MySQL no tiene contrasena (H5).';
++                }
++            }
++            if (! str_starts_with((string) config('app.url'), 'https://')) {
++                $problems[] = 'APP_URL no usa https:// (Fase 1).';
++            }
++            if (! config('session.secure')) {
++                $problems[] = 'SESSION_SECURE_COOKIE no esta en true.';
++            }
++            if (! config('security.two_factor.enforce')) {
++                $problems[] = 'El segundo factor esta desactivado (TWO_FACTOR_ENFORCE=false).';
++            }
++        }
++
++        if ($problems === []) {
++            $this->info('Configuracion de seguridad OK.');
++
++            return self::SUCCESS;
++        }
++
++        foreach ($problems as $problem) {
++            $this->error('- '.$problem);
++        }
++
++        SecurityLog::critical('config.insecure', [
++            'outcome' => 'failure',
++            'problems' => count($problems),
++            'details' => implode(' | ', $problems),
++        ]);
++
++        return self::FAILURE;
++    }
++}
+diff --git a/app/Console/Commands/PurgeSeedAccounts.php b/app/Console/Commands/PurgeSeedAccounts.php
+new file mode 100644
+index 00000000..4b91c905
+--- /dev/null
++++ b/app/Console/Commands/PurgeSeedAccounts.php
+@@ -0,0 +1,45 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Models\User;
++use App\Support\SecurityLog;
++use Illuminate\Console\Command;
++
++/**
++ * Hallazgo H3: elimina de una base existente las cuentas creadas por el
++ * seeder original, cuya contrasena era su propio correo.
++ */
++class PurgeSeedAccounts extends Command
++{
++    protected $signature = 'security:purge-seed-accounts {--force : No pedir confirmacion}';
++
++    protected $description = 'Elimina las cuentas con credenciales predecibles del seeder original';
++
++    public function handle(): int
++    {
++        $emails = config('security.legacy_seed_accounts');
++        $users = User::whereIn('email', $emails)->get();
++
++        if ($users->isEmpty()) {
++            $this->info('No hay cuentas del seeder original.');
++
++            return self::SUCCESS;
++        }
++
++        $this->table(['id', 'email', 'rol'], $users->map(fn ($u) => [$u->id, $u->email, $u->role]));
++
++        if (! $this->option('force') && ! $this->confirm('Eliminar estas cuentas?')) {
++            return self::FAILURE;
++        }
++
++        foreach ($users as $user) {
++            $user->delete();
++        }
++
++        SecurityLog::warning('security.seed_accounts_purged', ['count' => $users->count()]);
++        $this->info("Se eliminaron {$users->count()} cuentas.");
++
++        return self::SUCCESS;
++    }
++}
+diff --git a/app/Http/Controllers/Admin/DoctorController.php b/app/Http/Controllers/Admin/DoctorController.php
+index 9eb522ed..31268332 100644
+--- a/app/Http/Controllers/Admin/DoctorController.php
++++ b/app/Http/Controllers/Admin/DoctorController.php
+@@ -42,7 +42,8 @@ public function store(Request $request)
+         $rules =
+         [
+             'name' => 'required|min:4',
+-            'email' => 'required|email',
++            'email' => 'required|email|unique:users,email',
++            'password' => ['required', \Illuminate\Validation\Rules\Password::defaults()],
+             'identity_card' => 'required',
+             'address' => 'nullable|min:6',
+             'phone' => 'required'
+@@ -64,7 +65,7 @@ public function store(Request $request)
+             $request->only('name','email','identity_card','address','phone')
+             + [
+                 'role' => 'doctor',
+-                'password' => 'bcrypt'($request->input('password'))
++                'password' => bcrypt($request->input('password'))
+               ]
+         );
+         $user -> specialties()->attach($request->input('specialties'));
+@@ -114,7 +115,8 @@ public function update(Request $request, $id)
+         $rules =
+         [
+             'name' => 'required|min:4',
+-            'email' => 'required|email',
++            'email' => 'required|email|unique:users,email,'.$id,
++            'password' => ['nullable', \Illuminate\Validation\Rules\Password::defaults()],
+             'identity_card' => 'required',
+             'address' => 'nullable|min:6',
+             'phone' => 'required'
+diff --git a/app/Http/Controllers/Admin/PatientController.php b/app/Http/Controllers/Admin/PatientController.php
+index ededa6ca..09b389dc 100644
+--- a/app/Http/Controllers/Admin/PatientController.php
++++ b/app/Http/Controllers/Admin/PatientController.php
+@@ -39,7 +39,8 @@ public function store(Request $request)
+     {
+         $rules = [
+             'name' => 'required|min:4',
+-            'email' => 'required|email',
++            'email' => 'required|email|unique:users,email',
++            'password' => ['required', \Illuminate\Validation\Rules\Password::defaults()],
+             'identity_card' => 'required',
+             'address' => 'nullable|min:10',
+             'phone' => 'required',
+@@ -100,7 +101,8 @@ public function update(Request $request, $id)
+     {
+         $rules = [
+             'name' => 'required|min:4',
+-            'email' => 'required|email',
++            'email' => 'required|email|unique:users,email,'.$id,
++            'password' => ['nullable', \Illuminate\Validation\Rules\Password::defaults()],
+             'identity_card' => 'required',
+             'address' => 'nullable|min:10',
+             'phone' => 'required',
+diff --git a/app/Http/Controllers/AppointmentController.php b/app/Http/Controllers/AppointmentController.php
+index 8b8db9b5..791d2073 100644
+--- a/app/Http/Controllers/AppointmentController.php
++++ b/app/Http/Controllers/AppointmentController.php
+@@ -9,6 +9,7 @@
+ use Illuminate\Http\Request;
+ use Carbon\Carbon;
+ use Illuminate\Support\Facades\Validator;
++use App\Support\SecurityLog;
+ 
+ class AppointmentController extends Controller
+ {
+@@ -133,10 +134,18 @@ public function store(Request $request, HorarioServiceInterface $horarioServiceI
+ 
+         $data['patient_id'] = auth()->id();
+ 
++        // Solo se puede reservar con un usuario que realmente es medico.
++        abort_unless(\App\Models\User::doctors()->whereKey($data['doctor_id'] ?? null)->exists(), 422);
++
+         $carbonTime = Carbon::createFromFormat('g:i A', $data['scheduled_time']);
+         $data['scheduled_time'] = $carbonTime->format('H:i:s');
+ 
+-        Appointment::create($data);
++        $appointment = Appointment::create($data);
++
++        SecurityLog::info('appointment.created', [
++            'appointment_id' => $appointment->id,
++            'doctor_id' => $appointment->doctor_id,
++        ]);
+ 
+         $notification = 'La Cita se ha Realizado Exitosamente.';
+ 
+@@ -145,6 +154,9 @@ public function store(Request $request, HorarioServiceInterface $horarioServiceI
+ 
+     public function cancel(Appointment $appointments, Request $request)
+     {
++        $this->authorize('cancel', $appointments);
++
++        $request->validate(['justification' => 'nullable|string|max:255']);
+         if ($request->has('justification')) {
+             $cancellation = new CancelledAppointment();
+             $cancellation->justification = $request->input('justification');
+@@ -152,9 +164,15 @@ public function cancel(Appointment $appointments, Request $request)
+             $appointments->cancellation()->save($cancellation);
+         }
+ 
++        $previous = $appointments->status;
+         $appointments->status = 'Cancelada';
+         $appointments->save();
+ 
++        SecurityLog::notice('appointment.cancelled', [
++            'appointment_id' => $appointments->id,
++            'previous_status' => $previous,
++        ]);
++
+         $notification = 'La Cita se ha Cancelado Exitosamente.';
+ 
+         return redirect('/miscitas')->with(compact('notification'));
+@@ -162,6 +180,8 @@ public function cancel(Appointment $appointments, Request $request)
+ 
+     public function formCancel(Appointment $appointments)
+     {
++        $this->authorize('cancel', $appointments);
++
+         if ($appointments->status == 'Confirmada') {
+             $role = auth()->user()->role;
+             return view('appointments.cancel', compact('appointments', 'role'));
+@@ -171,9 +191,15 @@ public function formCancel(Appointment $appointments)
+ 
+     public function confirm(Appointment $appointments)
+     {
++        $this->authorize('confirm', $appointments);
++
+         $appointments->status = 'Confirmada';
+         $appointments->save();
+ 
++        SecurityLog::notice('appointment.confirmed', [
++            'appointment_id' => $appointments->id,
++        ]);
++
+         $notification = 'La Cita se ha Confirmado Exitosamente.';
+ 
+         return redirect('/miscitas')->with(compact('notification'));
+@@ -181,6 +207,14 @@ public function confirm(Appointment $appointments)
+ 
+     public function show(Appointment $appointments)
+     {
++        $this->authorize('view', $appointments);
++
++        // Cada lectura de una cita (que contiene sintomas) queda registrada.
++        // Alimenta la regla Wazuh de consulta excesiva de citas (100130).
++        SecurityLog::info('appointment.viewed', [
++            'appointment_id' => $appointments->id,
++        ]);
++
+         $role = auth()->user()->role;
+         return view('appointments.show', compact('appointments', 'role'));
+     }
+diff --git a/app/Http/Controllers/Auth/RegisterController.php b/app/Http/Controllers/Auth/RegisterController.php
+index 0e05665d..07e9890c 100644
+--- a/app/Http/Controllers/Auth/RegisterController.php
++++ b/app/Http/Controllers/Auth/RegisterController.php
+@@ -52,7 +52,7 @@ protected function validator(array $data)
+         return Validator::make($data, [
+             'name' => ['required', 'string', 'max:255'],
+             'email' => ['required', 'string', 'email', 'max:255', 'unique:users'],
+-            'password' => ['required', 'string', 'min:8', 'confirmed'],
++            'password' => ['required', 'string', 'confirmed', \Illuminate\Validation\Rules\Password::defaults()],
+         ]);
+     }
+ 
+diff --git a/app/Http/Controllers/Auth/TwoFactorController.php b/app/Http/Controllers/Auth/TwoFactorController.php
+new file mode 100644
+index 00000000..4d093ceb
+--- /dev/null
++++ b/app/Http/Controllers/Auth/TwoFactorController.php
+@@ -0,0 +1,107 @@
++<?php
++
++namespace App\Http\Controllers\Auth;
++
++use App\Http\Controllers\Controller;
++use App\Support\SecurityLog;
++use BaconQrCode\Renderer\Image\SvgImageBackEnd;
++use BaconQrCode\Renderer\ImageRenderer;
++use BaconQrCode\Renderer\RendererStyle\RendererStyle;
++use BaconQrCode\Writer;
++use Illuminate\Http\Request;
++use PragmaRX\Google2FA\Google2FA;
++
++/**
++ * Segundo factor TOTP para administradores y medicos.
++ *
++ * Flujo:
++ *  1. Primer ingreso: /2fa/setup muestra un QR, el usuario lo escanea y
++ *     confirma con un codigo (/2fa/enable).
++ *  2. Ingresos siguientes: tras la contrasena, /2fa/challenge pide el codigo
++ *     de 6 digitos (/2fa/verify, limitado a 5 intentos por minuto).
++ */
++class TwoFactorController extends Controller
++{
++    public function __construct(private Google2FA $google2fa)
++    {
++    }
++
++    public function setup(Request $request)
++    {
++        $user = $request->user();
++
++        if ($user->hasTwoFactorEnabled()) {
++            return redirect()->route('2fa.challenge');
++        }
++
++        // El secreto vive en sesion hasta que el usuario lo confirma.
++        $secret = $request->session()->get('two_factor_pending_secret');
++        if (! $secret) {
++            $secret = $this->google2fa->generateSecretKey(32);
++            $request->session()->put('two_factor_pending_secret', $secret);
++        }
++
++        $otpauth = $this->google2fa->getQRCodeUrl(config('security.two_factor.issuer'), $user->email, $secret);
++        $qr = (new Writer(new ImageRenderer(new RendererStyle(200), new SvgImageBackEnd())))->writeString($otpauth);
++
++        return view('auth.two-factor.setup', [
++            'qr' => $qr,
++            'secret' => trim(chunk_split($secret, 4, ' ')),
++        ]);
++    }
++
++    public function enable(Request $request)
++    {
++        $request->validate(['code' => 'required|digits:6']);
++
++        $secret = $request->session()->get('two_factor_pending_secret');
++        if (! $secret || ! $this->google2fa->verifyKey($secret, $request->input('code'), 1)) {
++            SecurityLog::warning('auth.2fa.setup_failed', ['outcome' => 'failure']);
++
++            return back()->withErrors(['code' => 'El codigo no es valido. Revisa la hora de tu telefono e intenta de nuevo.']);
++        }
++
++        $user = $request->user();
++        $user->forceFill([
++            'two_factor_secret' => $secret,
++            'two_factor_confirmed_at' => now(),
++        ])->save();
++
++        $request->session()->forget('two_factor_pending_secret');
++        $request->session()->put('two_factor_passed', true);
++        $request->session()->regenerate();
++
++        SecurityLog::notice('auth.2fa.enabled');
++
++        return redirect()->intended('/home');
++    }
++
++    public function challenge(Request $request)
++    {
++        if (! $request->user()->hasTwoFactorEnabled()) {
++            return redirect()->route('2fa.setup');
++        }
++
++        return view('auth.two-factor.challenge');
++    }
++
++    public function verify(Request $request)
++    {
++        $request->validate(['code' => 'required|digits:6']);
++        $user = $request->user();
++
++        if (! $user->hasTwoFactorEnabled()
++            || ! $this->google2fa->verifyKey($user->two_factor_secret, $request->input('code'), 1)) {
++            SecurityLog::warning('auth.2fa.failed', ['outcome' => 'failure']);
++
++            return back()->withErrors(['code' => 'Codigo incorrecto.']);
++        }
++
++        $request->session()->put('two_factor_passed', true);
++        $request->session()->regenerate();
++
++        SecurityLog::info('auth.2fa.success');
++
++        return redirect()->intended('/home');
++    }
++}
+diff --git a/app/Http/Middleware/EnsureTwoFactorAuthenticated.php b/app/Http/Middleware/EnsureTwoFactorAuthenticated.php
+new file mode 100644
+index 00000000..21604c5d
+--- /dev/null
++++ b/app/Http/Middleware/EnsureTwoFactorAuthenticated.php
+@@ -0,0 +1,33 @@
++<?php
++
++namespace App\Http\Middleware;
++
++use Closure;
++use Illuminate\Http\Request;
++use Symfony\Component\HttpFoundation\Response;
++
++/**
++ * Exige el segundo factor a los roles con mas privilegios (propuesta H3:
++ * "pedir un segundo codigo al iniciar sesion").
++ */
++class EnsureTwoFactorAuthenticated
++{
++    public function handle(Request $request, Closure $next): Response
++    {
++        $user = $request->user();
++
++        if (! config('security.two_factor.enforce') || ! $user || ! $user->requiresTwoFactor()) {
++            return $next($request);
++        }
++
++        if (! $user->hasTwoFactorEnabled()) {
++            return redirect()->route('2fa.setup');
++        }
++
++        if (! $request->session()->get('two_factor_passed')) {
++            return redirect()->route('2fa.challenge');
++        }
++
++        return $next($request);
++    }
++}
+diff --git a/app/Http/Middleware/SecurityHeaders.php b/app/Http/Middleware/SecurityHeaders.php
+new file mode 100644
+index 00000000..dac8f5c2
+--- /dev/null
++++ b/app/Http/Middleware/SecurityHeaders.php
+@@ -0,0 +1,36 @@
++<?php
++
++namespace App\Http\Middleware;
++
++use Closure;
++use Illuminate\Http\Request;
++use Symfony\Component\HttpFoundation\Response;
++
++/**
++ * Cabeceras de seguridad HTTP. Apache agrega las mismas para archivos
++ * estaticos (infra/citame-server/apache/citame-ssl.conf).
++ */
++class SecurityHeaders
++{
++    public function handle(Request $request, Closure $next): Response
++    {
++        $response = $next($request);
++
++        $response->headers->set('X-Content-Type-Options', 'nosniff');
++        $response->headers->set('X-Frame-Options', 'DENY');
++        $response->headers->set('Referrer-Policy', 'strict-origin-when-cross-origin');
++        $response->headers->set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
++        $response->headers->remove('X-Powered-By');
++
++        if ($request->isSecure()) {
++            $response->headers->set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
++        }
++
++        // Las paginas con datos de pacientes no deben quedar en cache del navegador.
++        if ($request->user()) {
++            $response->headers->set('Cache-Control', 'no-store, private');
++        }
++
++        return $response;
++    }
++}
+diff --git a/app/Listeners/LogAuthenticationEvents.php b/app/Listeners/LogAuthenticationEvents.php
+new file mode 100644
+index 00000000..5798fa3e
+--- /dev/null
++++ b/app/Listeners/LogAuthenticationEvents.php
+@@ -0,0 +1,74 @@
++<?php
++
++namespace App\Listeners;
++
++use App\Models\User;
++use App\Support\SecurityLog;
++use Illuminate\Auth\Events\Failed;
++use Illuminate\Auth\Events\Lockout;
++use Illuminate\Auth\Events\Login;
++use Illuminate\Auth\Events\Logout;
++use Illuminate\Auth\Events\PasswordReset;
++use Illuminate\Auth\Events\Registered;
++use Illuminate\Events\Dispatcher;
++
++/**
++ * Registra los eventos de autenticacion que el sistema original ignoraba.
++ * Alimenta las reglas de Wazuh de fuerza bruta e ingreso sospechoso.
++ */
++class LogAuthenticationEvents
++{
++    public function handleLogin(Login $event): void
++    {
++        // Cada inicio de sesion exige volver a pasar el segundo factor.
++        if (request()->hasSession()) {
++            request()->session()->forget('two_factor_passed');
++        }
++
++        SecurityLog::info('auth.login.success', [], $event->user instanceof User ? $event->user : null);
++    }
++
++    public function handleFailed(Failed $event): void
++    {
++        SecurityLog::warning('auth.login.failed', [
++            'outcome' => 'failure',
++            'user' => mb_substr((string) ($event->credentials['email'] ?? ''), 0, 120),
++            'user_exists' => $event->user !== null,
++        ], null);
++    }
++
++    public function handleLockout(Lockout $event): void
++    {
++        SecurityLog::warning('auth.lockout', [
++            'outcome' => 'blocked',
++            'user' => mb_substr((string) $event->request->input('email', ''), 0, 120),
++        ], null);
++    }
++
++    public function handleLogout(Logout $event): void
++    {
++        SecurityLog::info('auth.logout', [], $event->user instanceof User ? $event->user : null);
++    }
++
++    public function handlePasswordReset(PasswordReset $event): void
++    {
++        SecurityLog::notice('auth.password.reset', [], $event->user instanceof User ? $event->user : null);
++    }
++
++    public function handleRegistered(Registered $event): void
++    {
++        SecurityLog::info('auth.user.registered', [], $event->user instanceof User ? $event->user : null);
++    }
++
++    public function subscribe(Dispatcher $events): array
++    {
++        return [
++            Login::class => 'handleLogin',
++            Failed::class => 'handleFailed',
++            Lockout::class => 'handleLockout',
++            Logout::class => 'handleLogout',
++            PasswordReset::class => 'handlePasswordReset',
++            Registered::class => 'handleRegistered',
++        ];
++    }
++}
+diff --git a/app/Logging/SecurityJsonFormatter.php b/app/Logging/SecurityJsonFormatter.php
+new file mode 100644
+index 00000000..ab8c1891
+--- /dev/null
++++ b/app/Logging/SecurityJsonFormatter.php
+@@ -0,0 +1,42 @@
++<?php
++
++namespace App\Logging;
++
++use Monolog\Formatter\NormalizerFormatter;
++use Monolog\LogRecord;
++
++/**
++ * Formato plano de una linea JSON por evento de seguridad.
++ *
++ * Ejemplo:
++ * {"timestamp":"2026-11-28T16:40:01.123-05:00","app":"citame","event":"auth.login.failed",
++ *  "severity":"warning","outcome":"failure","srcip":"192.168.56.1","user":"ana@correo.pe",...}
++ *
++ * Se usa un esquema plano (sin "context" anidado) para que el decoder JSON
++ * de Wazuh tome "srcip" como campo estatico, lo que permite la respuesta
++ * activa (firewall-drop) y las reglas con <same_srcip/>.
++ */
++class SecurityJsonFormatter extends NormalizerFormatter
++{
++    public function __construct()
++    {
++        parent::__construct('Y-m-d\TH:i:s.vP');
++    }
++
++    public function format(LogRecord $record): string
++    {
++        $base = [
++            'timestamp' => $record->datetime->format($this->dateFormat),
++            'app' => 'citame',
++            'event' => $record->message,
++            'severity' => strtolower($record->level->getName()),
++        ];
++
++        $context = $this->normalize($record->context);
++
++        return json_encode(
++            array_merge($base, is_array($context) ? $context : []),
++            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE
++        )."\n";
++    }
++}
+diff --git a/app/Models/User.php b/app/Models/User.php
+index 3fc93254..10f6eacf 100644
+--- a/app/Models/User.php
++++ b/app/Models/User.php
+@@ -6,11 +6,11 @@
+ use Illuminate\Database\Eloquent\Factories\HasFactory;
+ use Illuminate\Foundation\Auth\User as Authenticatable;
+ use Illuminate\Notifications\Notifiable;
+-use Laravel\Sanctum\HasApiTokens;
++
+ 
+ class User extends Authenticatable
+ {
+-    use HasApiTokens, HasFactory, Notifiable;
++    use HasFactory, Notifiable;
+ 
+     /**
+      * The attributes that are mass assignable.
+@@ -38,6 +38,7 @@ class User extends Authenticatable
+     protected $hidden = [
+         'password',
+         'remember_token',
++        'two_factor_secret',
+         'pivot'
+     ];
+ 
+@@ -53,8 +54,23 @@ public function specialties()
+      */
+     protected $casts = [
+         'email_verified_at' => 'datetime',
++        'two_factor_secret' => 'encrypted',
++        'two_factor_confirmed_at' => 'datetime',
+     ];
+ 
++    /** Roles con acceso amplio a datos de salud: se les exige segundo factor. */
++    public const TWO_FACTOR_ROLES = ['admin', 'doctor'];
++
++    public function requiresTwoFactor(): bool
++    {
++        return in_array($this->role, config('security.two_factor.roles', self::TWO_FACTOR_ROLES), true);
++    }
++
++    public function hasTwoFactorEnabled(): bool
++    {
++        return $this->two_factor_secret !== null && $this->two_factor_confirmed_at !== null;
++    }
++
+     public function scopePatients($query)
+     {
+         return $query->where('role', 'paciente');
+diff --git a/app/Observers/UserAuditObserver.php b/app/Observers/UserAuditObserver.php
+new file mode 100644
+index 00000000..a49c34f5
+--- /dev/null
++++ b/app/Observers/UserAuditObserver.php
+@@ -0,0 +1,44 @@
++<?php
++
++namespace App\Observers;
++
++use App\Models\User;
++use App\Support\SecurityLog;
++
++/**
++ * Auditoria de altas, cambios y bajas de usuarios (medicos y pacientes).
++ * Registra que campos cambiaron, nunca sus valores.
++ */
++class UserAuditObserver
++{
++    public function created(User $user): void
++    {
++        SecurityLog::notice('admin.user.created', $this->target($user));
++    }
++
++    public function updated(User $user): void
++    {
++        $changed = array_values(array_diff(array_keys($user->getChanges()), ['updated_at', 'remember_token']));
++
++        if ($changed === []) {
++            return;
++        }
++
++        $event = in_array('password', $changed, true) ? 'admin.user.password_changed' : 'admin.user.updated';
++        SecurityLog::notice($event, $this->target($user) + ['changed_fields' => implode(',', $changed)]);
++    }
++
++    public function deleted(User $user): void
++    {
++        SecurityLog::warning('admin.user.deleted', $this->target($user));
++    }
++
++    private function target(User $user): array
++    {
++        return [
++            'target_user_id' => $user->id,
++            'target_user' => $user->email,
++            'target_role' => $user->role,
++        ];
++    }
++}
+diff --git a/app/Policies/AppointmentPolicy.php b/app/Policies/AppointmentPolicy.php
+new file mode 100644
+index 00000000..0cfb47b1
+--- /dev/null
++++ b/app/Policies/AppointmentPolicy.php
+@@ -0,0 +1,39 @@
++<?php
++
++namespace App\Policies;
++
++use App\Models\Appointment;
++use App\Models\User;
++
++/**
++ * Correccion del hallazgo H1 (OWASP A01 Broken Access Control).
++ *
++ * Antes, cualquier usuario autenticado podia ver, cancelar o confirmar
++ * cualquier cita cambiando el identificador en la URL (/miscitas/{id}).
++ * Ahora cada accion comprueba que la cita pertenece al usuario.
++ */
++class AppointmentPolicy
++{
++    private function isOwner(User $user, Appointment $appointment): bool
++    {
++        return (int) $appointment->patient_id === (int) $user->id
++            || (int) $appointment->doctor_id === (int) $user->id;
++    }
++
++    public function view(User $user, Appointment $appointment): bool
++    {
++        return $user->role === 'admin' || $this->isOwner($user, $appointment);
++    }
++
++    public function cancel(User $user, Appointment $appointment): bool
++    {
++        return $user->role === 'admin' || $this->isOwner($user, $appointment);
++    }
++
++    /** Solo el medico asignado o un administrador confirman. */
++    public function confirm(User $user, Appointment $appointment): bool
++    {
++        return $user->role === 'admin'
++            || ($user->role === 'doctor' && (int) $appointment->doctor_id === (int) $user->id);
++    }
++}
+diff --git a/app/Providers/AppServiceProvider.php b/app/Providers/AppServiceProvider.php
+index 735aceed..cc72d085 100644
+--- a/app/Providers/AppServiceProvider.php
++++ b/app/Providers/AppServiceProvider.php
+@@ -2,28 +2,30 @@
+ 
+ namespace App\Providers;
+ 
+-use Illuminate\Support\ServiceProvider;
+ use Illuminate\Pagination\Paginator;
++use Illuminate\Support\Facades\URL;
++use Illuminate\Support\ServiceProvider;
++use Illuminate\Validation\Rules\Password;
+ 
+ class AppServiceProvider extends ServiceProvider
+ {
+-    /**
+-     * Register any application services.
+-     *
+-     * @return void
+-     */
+-    public function register()
++    public function register(): void
+     {
+         //
+     }
+ 
+-    /**
+-     * Bootstrap any application services.
+-     *
+-     * @return void
+-     */
+-    public function boot()
++    public function boot(): void
+     {
+         Paginator::defaultView('vendor.pagination.bootstrap-4');
++
++        // Politica de contrasenas (H3): minimo 12 caracteres con mayusculas,
++        // minusculas, numeros y simbolos. Se aplica en registro y en el CRUD
++        // de medicos y pacientes.
++        Password::defaults(fn () => Password::min(12)->mixedCase()->numbers()->symbols());
++
++        // En produccion todas las URL se generan con https (Fase 1: HTTPS).
++        if ($this->app->environment('production')) {
++            URL::forceScheme('https');
++        }
+     }
+ }
+diff --git a/app/Providers/AuthServiceProvider.php b/app/Providers/AuthServiceProvider.php
+index 22b77e6e..0a146366 100644
+--- a/app/Providers/AuthServiceProvider.php
++++ b/app/Providers/AuthServiceProvider.php
+@@ -2,29 +2,36 @@
+ 
+ namespace App\Providers;
+ 
++use App\Models\Appointment;
++use App\Models\User;
++use App\Policies\AppointmentPolicy;
++use App\Support\SecurityLog;
+ use Illuminate\Foundation\Support\Providers\AuthServiceProvider as ServiceProvider;
+ use Illuminate\Support\Facades\Gate;
+ 
+ class AuthServiceProvider extends ServiceProvider
+ {
+-    /**
+-     * The policy mappings for the application.
+-     *
+-     * @var array<class-string, class-string>
+-     */
+     protected $policies = [
+-        // 'App\Models\Model' => 'App\Policies\ModelPolicy',
++        Appointment::class => AppointmentPolicy::class,
+     ];
+ 
+-    /**
+-     * Register any authentication / authorization services.
+-     *
+-     * @return void
+-     */
+-    public function boot()
++    public function boot(): void
+     {
+         $this->registerPolicies();
+ 
+-        //
++        // Todo acceso denegado a una cita queda registrado (regla Wazuh 100120).
++        Gate::after(function (?User $user, string $ability, ?bool $result, array $arguments) {
++            $target = $arguments[0] ?? null;
++
++            if ($result === false && $target instanceof Appointment) {
++                SecurityLog::warning('appointment.access_denied', [
++                    'outcome' => 'denied',
++                    'ability' => $ability,
++                    'appointment_id' => $target->id,
++                    'appointment_patient_id' => $target->patient_id,
++                    'appointment_doctor_id' => $target->doctor_id,
++                ], $user);
++            }
++        });
+     }
+ }
+diff --git a/app/Providers/EventServiceProvider.php b/app/Providers/EventServiceProvider.php
+index 23499eb8..be851a89 100644
+--- a/app/Providers/EventServiceProvider.php
++++ b/app/Providers/EventServiceProvider.php
+@@ -2,31 +2,27 @@
+ 
+ namespace App\Providers;
+ 
+-use Illuminate\Auth\Events\Registered;
+-use Illuminate\Auth\Listeners\SendEmailVerificationNotification;
++use App\Listeners\LogAuthenticationEvents;
++use App\Models\User;
++use App\Observers\UserAuditObserver;
+ use Illuminate\Foundation\Support\Providers\EventServiceProvider as ServiceProvider;
+-use Illuminate\Support\Facades\Event;
+ 
+ class EventServiceProvider extends ServiceProvider
+ {
+-    /**
+-     * The event listener mappings for the application.
+-     *
+-     * @var array<class-string, array<int, class-string>>
+-     */
+-    protected $listen = [
+-        Registered::class => [
+-            SendEmailVerificationNotification::class,
+-        ],
++    protected $listen = [];
++
++    /** Registro de eventos de autenticacion (H2). */
++    protected $subscribe = [
++        LogAuthenticationEvents::class,
+     ];
+ 
+-    /**
+-     * Register any events for your application.
+-     *
+-     * @return void
+-     */
+-    public function boot()
++    public function boot(): void
++    {
++        User::observe(UserAuditObserver::class);
++    }
++
++    public function shouldDiscoverEvents(): bool
+     {
+-        //
++        return false;
+     }
+ }
+diff --git a/app/Support/PasswordGenerator.php b/app/Support/PasswordGenerator.php
+new file mode 100644
+index 00000000..8dabd540
+--- /dev/null
++++ b/app/Support/PasswordGenerator.php
+@@ -0,0 +1,21 @@
++<?php
++
++namespace App\Support;
++
++use Illuminate\Support\Str;
++
++/** Genera contrasenas que cumplen Password::defaults() (H3). */
++class PasswordGenerator
++{
++    public static function make(int $length = 16): string
++    {
++        do {
++            $password = Str::password($length);
++        } while (! preg_match('/[a-z]/', $password)
++            || ! preg_match('/[A-Z]/', $password)
++            || ! preg_match('/\d/', $password)
++            || ! preg_match('/[^A-Za-z0-9]/', $password));
++
++        return $password;
++    }
++}
+diff --git a/app/Support/SecurityLog.php b/app/Support/SecurityLog.php
+new file mode 100644
+index 00000000..feefae36
+--- /dev/null
++++ b/app/Support/SecurityLog.php
+@@ -0,0 +1,68 @@
++<?php
++
++namespace App\Support;
++
++use App\Models\User;
++use Illuminate\Support\Facades\Log;
++
++/**
++ * Punto unico para registrar eventos de seguridad (hallazgo H2).
++ *
++ * Reglas del registro:
++ * - Quien (user_id, user, role), que (event, outcome), desde donde (srcip,
++ *   user_agent, method, path) y cuando (timestamp).
++ * - Nunca se registran contrasenas, codigos 2FA ni los sintomas de la cita
++ *   (datos sensibles segun la Ley N.° 29733).
++ */
++class SecurityLog
++{
++    /** Claves que jamas deben llegar al registro. */
++    private const FORBIDDEN_KEYS = ['password', 'password_confirmation', 'code', 'otp', 'description', 'token', 'two_factor_secret'];
++
++    public static function info(string $event, array $context = [], ?User $user = null): void
++    {
++        self::write('info', $event, $context, $user);
++    }
++
++    public static function notice(string $event, array $context = [], ?User $user = null): void
++    {
++        self::write('notice', $event, $context, $user);
++    }
++
++    public static function warning(string $event, array $context = [], ?User $user = null): void
++    {
++        self::write('warning', $event, $context, $user);
++    }
++
++    public static function critical(string $event, array $context = [], ?User $user = null): void
++    {
++        self::write('critical', $event, $context, $user);
++    }
++
++    private static function write(string $level, string $event, array $context, ?User $user): void
++    {
++        $user ??= auth()->user();
++        $request = app()->runningInConsole() && ! app()->runningUnitTests() ? null : request();
++
++        $base = [
++            'outcome' => $context['outcome'] ?? 'success',
++            'srcip' => $request?->ip(),
++            'user_id' => $user?->id,
++            'user' => $user?->email ?? ($context['user'] ?? null),
++            'role' => $user?->role,
++            'method' => $request?->method(),
++            'path' => $request ? '/'.ltrim($request->path(), '/') : null,
++            'user_agent' => $request ? mb_substr((string) $request->userAgent(), 0, 200) : null,
++            'session' => $request && $request->hasSession() ? substr(hash('sha256', $request->session()->getId()), 0, 16) : null,
++        ];
++
++        foreach (self::FORBIDDEN_KEYS as $key) {
++            unset($context[$key]);
++        }
++
++        Log::channel('security')->log($level, $event, array_filter(
++            array_merge($base, $context),
++            fn ($value) => $value !== null
++        ));
++    }
++}
+diff --git a/config/logging.php b/config/logging.php
+index 880cd922..7ff17608 100644
+--- a/config/logging.php
++++ b/config/logging.php
+@@ -60,6 +60,16 @@
+             'level' => env('LOG_LEVEL', 'debug'),
+         ],
+ 
++        // Canal de eventos de seguridad (H2). Una linea JSON por evento.
++        // Lo lee el agente de Wazuh (log_format json) y lo envia fuera del servidor.
++        'security' => [
++            'driver' => 'single',
++            'path' => env('SECURITY_LOG_PATH', storage_path('logs/security.log')),
++            'level' => 'info',
++            'formatter' => App\Logging\SecurityJsonFormatter::class,
++            'permission' => 0640,
++        ],
++
+         'daily' => [
+             'driver' => 'daily',
+             'path' => storage_path('logs/laravel.log'),
+diff --git a/config/security.php b/config/security.php
+new file mode 100644
+index 00000000..3427f8ab
+--- /dev/null
++++ b/config/security.php
+@@ -0,0 +1,33 @@
++<?php
++
++return [
++
++    /*
++    | Segundo factor de autenticacion (TOTP, compatible con Google
++    | Authenticator, Microsoft Authenticator, Aegis, etc.).
++    */
++    'two_factor' => [
++        'enforce' => env('TWO_FACTOR_ENFORCE', true),
++        'roles' => array_filter(explode(',', env('TWO_FACTOR_ROLES', 'admin,doctor'))),
++        'issuer' => env('TWO_FACTOR_ISSUER', 'CitaMe'),
++    ],
++
++    /*
++    | Huella SHA-256 de la APP_KEY que se publico en el historial de Git del
++    | repositorio original (hallazgo H6). Si la clave en uso coincide, el
++    | comando security:check-config falla y se registra un evento critico.
++    */
++    'leaked_app_key_sha256' => [
++        'e6f1554f6592c87a893d32278d9c391ea9eaee68ba57b28398af811484d686ac',
++    ],
++
++    /*
++    | Correos de las cuentas creadas por el seeder original (hallazgo H3).
++    | No deben existir en produccion; Wazuh alerta si alguien intenta usarlos.
++    */
++    'legacy_seed_accounts' => [
++        'ulloadeifheltsteven@gmail.com',
++        'deifhelt.ulloa@tecnacional.edu.ni',
++        'eduardo.gamez@tecnacional.edu.ni',
++    ],
++];
+diff --git a/database/factories/UserFactory.php b/database/factories/UserFactory.php
+index 71f861f0..979a9ed7 100644
+--- a/database/factories/UserFactory.php
++++ b/database/factories/UserFactory.php
+@@ -18,7 +18,7 @@ public function definition()
+             'name' => $this->faker->name(),
+             'email' =>$this->faker->unique()->safeEmail(),
+             'email_verified_at' => now(),
+-            'password' => '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', // password
++            'password' => bcrypt(\Illuminate\Support\Str::random(40)),
+             'remember_token' => Str::random(10),
+             'identity_card' =>$this->faker->randomNumber(8, true),
+             'address' =>$this->faker->address(),
+diff --git a/database/migrations/2026_11_28_000001_add_two_factor_columns_to_users_table.php b/database/migrations/2026_11_28_000001_add_two_factor_columns_to_users_table.php
+new file mode 100644
+index 00000000..c0c265de
+--- /dev/null
++++ b/database/migrations/2026_11_28_000001_add_two_factor_columns_to_users_table.php
+@@ -0,0 +1,24 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::table('users', function (Blueprint $table) {
++            // Secreto TOTP cifrado con APP_KEY (cast "encrypted" en el modelo).
++            $table->text('two_factor_secret')->nullable()->after('password');
++            $table->timestamp('two_factor_confirmed_at')->nullable()->after('two_factor_secret');
++        });
++    }
++
++    public function down(): void
++    {
++        Schema::table('users', function (Blueprint $table) {
++            $table->dropColumn(['two_factor_secret', 'two_factor_confirmed_at']);
++        });
++    }
++};
+diff --git a/database/seeders/UsersTableSeeder.php b/database/seeders/UsersTableSeeder.php
+index fbfc8ea5..2518488f 100644
+--- a/database/seeders/UsersTableSeeder.php
++++ b/database/seeders/UsersTableSeeder.php
+@@ -1,55 +1,73 @@
+ <?php
+ 
+ namespace Database\Seeders;
+-use App\Models\User;
+ 
++use App\Models\User;
++use App\Support\PasswordGenerator;
+ use Illuminate\Database\Seeder;
+ 
++/**
++ * Correccion del hallazgo H3.
++ *
++ * El seeder original creaba un administrador, un medico y un paciente cuya
++ * contrasena era su propio correo. Ahora:
++ *  - En produccion solo se crea el administrador inicial, con el correo y la
++ *    contrasena definidos en variables de entorno (SEED_ADMIN_EMAIL y
++ *    SEED_ADMIN_PASSWORD). Si no hay contrasena, se genera una aleatoria y se
++ *    muestra una sola vez en consola.
++ *  - Las cuentas de demostracion (medico, paciente y 50 pacientes falsos)
++ *    solo se crean en local o testing, siempre con contrasenas aleatorias.
++ */
+ class UsersTableSeeder extends Seeder
+ {
+-    /**
+-     * Run the database seeds.
+-     *
+-     * @return void
+-     */
+-    public function run()
++    public function run(): void
+     {
+-        User::create([
+-            'name' => 'Steven Ulloa Gutierrez',
+-            'email' => 'ulloadeifheltsteven@gmail.com',
+-            'email_verified_at' => now(),
+-            'password' => bcrypt('ulloadeifheltsteven@gmail.com'), // password
+-            'identity_card' =>'161-210501-1000K',
+-            'address' =>'del panteoncito el carmen 3c al sur y c3 al oeste',
+-            'phone' => '+505 57196244',
+-            'role' =>'admin',
+-        ]);
++        $adminEmail = env('SEED_ADMIN_EMAIL', 'admin@citame.test');
++        $adminPassword = env('SEED_ADMIN_PASSWORD') ?: PasswordGenerator::make(20);
+ 
+         User::create([
+-            'name' => 'Deifhelt Ulloa',
+-            'email' => 'deifhelt.ulloa@tecnacional.edu.ni',
++            'name' => 'Administrador CitaMe',
++            'email' => $adminEmail,
+             'email_verified_at' => now(),
+-            'password' => bcrypt('deifhelt.ulloa@tecnacional.edu.ni'), // password
+-            'identity_card' =>'161-210501-1000F',
+-            'address' =>'del panteoncito el carmen 3c al sur y c3 al oeste',
+-            'phone' => '+505 57196245',
+-            'role' =>'doctor',
++            'password' => bcrypt($adminPassword),
++            'identity_card' => '00000000',
++            'address' => 'Sede principal',
++            'phone' => '+51 000000000',
++            'role' => 'admin',
+         ]);
+ 
+-        User::create([
+-            'name' => 'Eduardo Gamez',
+-            'email' => 'eduardo.gamez@tecnacional.edu.ni',
+-            'email_verified_at' => now(),
+-            'password' => bcrypt('eduardo.gamez@tecnacional.edu.ni'), // password
+-            'identity_card' =>'161-210501-1000V',
+-            'address' =>'del panteoncito el carmen 3c al sur y c3 al oeste',
+-            'phone' => '+505 57196246',
+-            'role' =>'paciente',
+-        ]);
++        $this->report('admin', $adminEmail, env('SEED_ADMIN_PASSWORD') ? null : $adminPassword);
++
++        if (! app()->environment(['local', 'testing'])) {
++            return;
++        }
++
++        foreach ([['doctor', 'medico@citame.test', 'Medico Demo'], ['paciente', 'paciente@citame.test', 'Paciente Demo']] as [$role, $email, $name]) {
++            $password = PasswordGenerator::make(16);
++            User::create([
++                'name' => $name,
++                'email' => $email,
++                'email_verified_at' => now(),
++                'password' => bcrypt($password),
++                'identity_card' => (string) random_int(10000000, 99999999),
++                'address' => 'Direccion de prueba 123',
++                'phone' => '+51 9'.random_int(10000000, 99999999),
++                'role' => $role,
++            ]);
++            $this->report($role, $email, $password);
++        }
++
++        User::factory()->count(50)->state(['role' => 'paciente'])->create();
++    }
++
++    private function report(string $role, string $email, ?string $password): void
++    {
++        if (! $this->command) {
++            return;
++        }
+ 
+-        User::factory()
+-        ->count(50)
+-        ->state(['role' => 'paciente'])
+-        ->create();
++        $this->command->warn($password
++            ? "Cuenta {$role}: {$email} / contrasena generada: {$password} (guardala ahora, no se vuelve a mostrar)"
++            : "Cuenta {$role}: {$email} / contrasena tomada de SEED_ADMIN_PASSWORD");
+     }
+ }
+diff --git a/resources/views/auth/two-factor/challenge.blade.php b/resources/views/auth/two-factor/challenge.blade.php
+new file mode 100644
+index 00000000..a52e2c5c
+--- /dev/null
++++ b/resources/views/auth/two-factor/challenge.blade.php
+@@ -0,0 +1,38 @@
++@extends('layouts.form')
++
++@section('title', 'Verificacion en dos pasos')
++
++@section('content')
++<div class="container mt--8 pb-5">
++    <div class="row justify-content-center">
++        <div class="col-lg-5 col-md-7">
++            <div class="card bg-secondary shadow border-0">
++                <div class="card-body px-lg-5 py-lg-5">
++                    <div class="text-center text-muted mb-4">
++                        <strong>Escribe el codigo de tu aplicacion de autenticacion</strong>
++                    </div>
++
++                    @if ($errors->any())
++                        <div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>
++                    @endif
++
++                    <form method="POST" action="{{ route('2fa.verify') }}">
++                        @csrf
++                        <div class="form-group">
++                            <input class="form-control text-center" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required autofocus>
++                        </div>
++                        <div class="text-center">
++                            <button type="submit" class="btn btn-primary my-2">Verificar</button>
++                        </div>
++                    </form>
++
++                    <form method="POST" action="{{ route('logout') }}" class="text-center">
++                        @csrf
++                        <button type="submit" class="btn btn-link text-muted"><small>Cerrar sesion</small></button>
++                    </form>
++                </div>
++            </div>
++        </div>
++    </div>
++</div>
++@endsection
+diff --git a/resources/views/auth/two-factor/setup.blade.php b/resources/views/auth/two-factor/setup.blade.php
+new file mode 100644
+index 00000000..2cc51480
+--- /dev/null
++++ b/resources/views/auth/two-factor/setup.blade.php
+@@ -0,0 +1,37 @@
++@extends('layouts.form')
++
++@section('title', 'Activar segundo factor')
++
++@section('content')
++<div class="container mt--8 pb-5">
++    <div class="row justify-content-center">
++        <div class="col-lg-5 col-md-7">
++            <div class="card bg-secondary shadow border-0">
++                <div class="card-body px-lg-5 py-lg-5">
++                    <div class="text-center text-muted mb-4">
++                        <strong>Tu cuenta requiere un segundo factor</strong>
++                        <p class="mt-2 mb-0">Escanea el codigo con Google Authenticator, Microsoft Authenticator o Aegis y escribe el codigo de 6 digitos.</p>
++                    </div>
++
++                    <div class="text-center mb-3">{!! $qr !!}</div>
++                    <p class="text-center text-muted"><small>Clave manual: <code>{{ $secret }}</code></small></p>
++
++                    @if ($errors->any())
++                        <div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>
++                    @endif
++
++                    <form method="POST" action="{{ route('2fa.enable') }}">
++                        @csrf
++                        <div class="form-group">
++                            <input class="form-control text-center" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required autofocus>
++                        </div>
++                        <div class="text-center">
++                            <button type="submit" class="btn btn-primary my-2">Activar</button>
++                        </div>
++                    </form>
++                </div>
++            </div>
++        </div>
++    </div>
++</div>
++@endsection
+diff --git a/resources/views/doctors/create.blade.php b/resources/views/doctors/create.blade.php
+index b1877fb3..2871e4eb 100644
+--- a/resources/views/doctors/create.blade.php
++++ b/resources/views/doctors/create.blade.php
+@@ -76,7 +76,7 @@
+ 
+             <div class="form-group">
+                 <label for="password">Contraseña</label>
+-                <input type="text" name="password" class="form-control" value={{ old('password', Str::random(10))}}>
++                <input type="text" name="password" class="form-control" value="{{ old('password', \App\Support\PasswordGenerator::make()) }}">
+             </div>
+             <button type="submit" class="btn btn-sm btn-primary">Añadir</button>
+         </form>
+diff --git a/resources/views/patients/create.blade.php b/resources/views/patients/create.blade.php
+index 84f1ae8f..c82058ac 100644
+--- a/resources/views/patients/create.blade.php
++++ b/resources/views/patients/create.blade.php
+@@ -59,7 +59,7 @@
+                 <div class="form-group">
+                     <label for="password">Contraseña</label>
+                     <input type="text" name="password" class="form-control"
+-                        value="{{ old('password', Str::random(10)) }}">
++                        value="{{ old('password', \App\Support\PasswordGenerator::make()) }}">
+                 </div>
+                 <button type="submit" class="btn btn-sm btn-primary">Añadir</button>
+             </form>
+diff --git a/routes/web.php b/routes/web.php
+index a7d791dc..60b26779 100644
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -1,74 +1,89 @@
+ <?php
+ 
++use App\Http\Controllers\Admin\ChartController;
++use App\Http\Controllers\Admin\DoctorController;
++use App\Http\Controllers\Admin\PatientController;
++use App\Http\Controllers\Admin\SpecialtyController;
++use App\Http\Controllers\Api\HorarioController as ApiHorarioController;
++use App\Http\Controllers\Api\SpecialtyController as ApiSpecialtyController;
++use App\Http\Controllers\AppointmentController;
++use App\Http\Controllers\Auth\TwoFactorController;
++use App\Http\Controllers\Doctor\HorarioController;
++use App\Http\Controllers\HomeController;
+ use Illuminate\Support\Facades\Auth;
+ use Illuminate\Support\Facades\Route;
+ 
+ /*
+ |--------------------------------------------------------------------------
+-| Web Routes
++| Rutas web de CitaMe
+ |--------------------------------------------------------------------------
+-|
+-| Here is where you can register web routes for your application. These
+-| routes are loaded by the RouteServiceProvider within a group which
+-| contains the "web" middleware group. Now create something great!
+-|
++| Cambios de seguridad respecto al original:
++| - Los controladores se importan con su namespace real (Admin, Doctor).
++|   El original usaba "admin\" y "doctor\" en minuscula y fallaba en Linux.
++| - Todas las rutas autenticadas pasan por "two_factor", que exige el
++|   segundo factor a administradores y medicos.
++| - Las rutas de citas usan Policies (ver AppointmentController) y limites
++|   de frecuencia para frenar la enumeracion de citas.
+ */
+ 
+ Route::get('/', function () {
+     return view('auth.login');
+ });
+ 
+-Auth::routes();
++Auth::routes(['verify' => false]);
+ 
+-Route::middleware(['auth', 'admin'])->group(function () {
+-    Route::get('/especialidades', [App\Http\Controllers\admin\SpecialtyController::class, 'index']);
+-
+-    Route::get('/especialidades/create', [App\Http\Controllers\admin\SpecialtyController::class, 'create']);
+-    Route::get('/especialidades/{specialty}/edit', [App\Http\Controllers\admin\SpecialtyController::class, 'edit']);
+-    Route::post('/especialidades', [App\Http\Controllers\admin\SpecialtyController::class, 'sendData']);
+-
+-    Route::put('/especialidades/{specialty}', [App\Http\Controllers\admin\SpecialtyController::class, 'update']);
+-    Route::delete('/especialidades/{specialty}', [App\Http\Controllers\admin\SpecialtyController::class, 'destroy']);
+-
+-    //Ruta de Medicos
+-    Route::resource('medicos','App\Http\Controllers\admin\DoctorController');
+-
+-    //Ruta de Pacientes
+-    Route::resource('pacientes','App\Http\Controllers\admin\PatientController');
+-
+-    //Ruta de Reportes
+-    Route::get('/reportes/citas/line', [App\Http\Controllers\admin\ChartController::class, 'appointments']);
+-    Route::get('/reportes/doctors/column', [App\Http\Controllers\admin\ChartController::class, 'doctors']);
+-    Route::get('/reportes/doctors/column/data', [App\Http\Controllers\admin\ChartController::class, 'doctorsJason']);
++// Segundo factor (TOTP). Solo requiere sesion iniciada.
++Route::middleware('auth')->prefix('2fa')->name('2fa.')->group(function () {
++    Route::get('/setup', [TwoFactorController::class, 'setup'])->name('setup');
++    Route::post('/enable', [TwoFactorController::class, 'enable'])->name('enable');
++    Route::get('/challenge', [TwoFactorController::class, 'challenge'])->name('challenge');
++    Route::post('/verify', [TwoFactorController::class, 'verify'])
++        ->middleware('throttle:5,1')
++        ->name('verify');
+ });
+ 
+-
+-//Rutas de Medicos
+-Route::middleware(['auth', 'doctor'])->group(function ()
+-{
+-    Route::get('/horario', [App\Http\Controllers\doctor\HorarioController::class, 'edit']);
+-    Route::post('/horario', [App\Http\Controllers\doctor\HorarioController::class, 'store']);
++Route::middleware(['auth', 'two_factor'])->group(function () {
++
++    Route::get('/home', [HomeController::class, 'index'])->name('home');
++
++    // Administrador
++    Route::middleware('admin')->group(function () {
++        Route::get('/especialidades', [SpecialtyController::class, 'index']);
++        Route::get('/especialidades/create', [SpecialtyController::class, 'create']);
++        Route::get('/especialidades/{specialty}/edit', [SpecialtyController::class, 'edit']);
++        Route::post('/especialidades', [SpecialtyController::class, 'sendData']);
++        Route::put('/especialidades/{specialty}', [SpecialtyController::class, 'update']);
++        Route::delete('/especialidades/{specialty}', [SpecialtyController::class, 'destroy']);
++
++        Route::resource('medicos', DoctorController::class);
++        Route::resource('pacientes', PatientController::class);
++
++        Route::get('/reportes/citas/line', [ChartController::class, 'appointments']);
++        Route::get('/reportes/doctors/column', [ChartController::class, 'doctors']);
++        Route::get('/reportes/doctors/column/data', [ChartController::class, 'doctorsJason']);
++    });
++
++    // Medicos
++    Route::middleware('doctor')->group(function () {
++        Route::get('/horario', [HorarioController::class, 'edit']);
++        Route::post('/horario', [HorarioController::class, 'store']);
++    });
++
++    // Citas (todos los roles; la autorizacion fina la hace AppointmentPolicy)
++    Route::get('/reservarcitas/create', [AppointmentController::class, 'create']);
++    Route::post('/reservarcitas', [AppointmentController::class, 'store']);
++
++    Route::middleware('throttle:appointments')->group(function () {
++        Route::get('/miscitas', [AppointmentController::class, 'index']);
++        Route::get('/miscitas/{appointments}', [AppointmentController::class, 'show']);
++        Route::post('/miscitas/{appointments}/cancel', [AppointmentController::class, 'cancel']);
++        Route::post('/miscitas/{appointments}/confirm', [AppointmentController::class, 'confirm']);
++        Route::get('/miscitas/{appointments}/cancel', [AppointmentController::class, 'formCancel']);
++    });
++
++    // Endpoints JSON usados por el formulario de reserva
++    Route::middleware('throttle:ajax')->group(function () {
++        Route::get('/especialidades/{specialty}/medicos', [ApiSpecialtyController::class, 'doctors']);
++        Route::get('/horario/horas', [ApiHorarioController::class, 'hours']);
++    });
+ });
+-
+-//Rutas de Pacientes
+-Route::middleware('auth')->group(function()
+-{
+-    Route::get('/reservarcitas/create', [App\Http\Controllers\AppointmentController::class, 'create']);
+-    Route::post('/reservarcitas', [App\Http\Controllers\AppointmentController::class, 'store']);
+-    Route::get('/miscitas', [App\Http\Controllers\AppointmentController::class, 'index']);
+-    Route::get('/miscitas/{appointments}', [App\Http\Controllers\AppointmentController::class, 'show']);
+-    Route::post('/miscitas/{appointments}/cancel', [App\Http\Controllers\AppointmentController::class, 'cancel']);
+-    Route::post('/miscitas/{appointments}/confirm', [App\Http\Controllers\AppointmentController::class, 'confirm']);
+-
+-    Route::get('/miscitas/{appointments}/cancel', [App\Http\Controllers\AppointmentController::class, 'formCancel']);
+-    //Json
+-    Route::get('/especialidades/{specialty}/medicos', [App\Http\Controllers\Api\SpecialtyController::class, 'doctors']);
+-    Route::get('/horario/horas', [App\Http\Controllers\Api\HorarioController::class, 'hours']);
+-});
+-
+-
+-Route::get('/home', [App\Http\Controllers\HomeController::class, 'index'])->name('home');
+-
+-
+-
+-
+diff --git a/tests/Concerns/ReadsSecurityLog.php b/tests/Concerns/ReadsSecurityLog.php
+new file mode 100644
+index 00000000..980bdcf9
+--- /dev/null
++++ b/tests/Concerns/ReadsSecurityLog.php
+@@ -0,0 +1,32 @@
++<?php
++
++namespace Tests\Concerns;
++
++use Illuminate\Support\Facades\Log;
++
++trait ReadsSecurityLog
++{
++    protected function securityLogPath(): string
++    {
++        return base_path(env('SECURITY_LOG_PATH', 'storage/logs/security-testing.log'));
++    }
++
++    protected function resetSecurityLog(): void
++    {
++        Log::forgetChannel('security');
++        @unlink($this->securityLogPath());
++    }
++
++    /** @return array<int, array<string, mixed>> */
++    protected function securityEvents(?string $event = null): array
++    {
++        if (! is_file($this->securityLogPath())) {
++            return [];
++        }
++
++        $lines = array_filter(explode("\n", file_get_contents($this->securityLogPath())));
++        $events = array_map(fn ($line) => json_decode($line, true, 512, JSON_THROW_ON_ERROR), $lines);
++
++        return array_values(array_filter($events, fn ($e) => $event === null || $e['event'] === $event));
++    }
++}
+diff --git a/tests/Feature/Security/AppointmentAuthorizationTest.php b/tests/Feature/Security/AppointmentAuthorizationTest.php
+new file mode 100644
+index 00000000..21c9e21a
+--- /dev/null
++++ b/tests/Feature/Security/AppointmentAuthorizationTest.php
+@@ -0,0 +1,96 @@
++<?php
++
++namespace Tests\Feature\Security;
++
++/**
++ * H1 - Acceso a citas ajenas (OWASP A01).
++ */
++class AppointmentAuthorizationTest extends SecurityTestCase
++{
++    public function test_paciente_ve_su_propia_cita_y_queda_registrado(): void
++    {
++        $patient = $this->makeUser('paciente');
++        $doctor = $this->makeUser('doctor');
++        $appointment = $this->makeAppointment($patient, $doctor);
++
++        $this->actingWithTwoFactor($patient)->get("/miscitas/{$appointment->id}")->assertOk();
++
++        $viewed = $this->securityEvents('appointment.viewed');
++        $this->assertCount(1, $viewed);
++        $this->assertSame($appointment->id, $viewed[0]['appointment_id']);
++        $this->assertSame($patient->id, $viewed[0]['user_id']);
++        $this->assertArrayHasKey('srcip', $viewed[0]);
++        $this->assertStringNotContainsString('Dolor de cabeza', json_encode($viewed[0]), 'Los sintomas no deben registrarse');
++    }
++
++    public function test_paciente_no_puede_ver_cita_ajena(): void
++    {
++        $owner = $this->makeUser('paciente');
++        $attacker = $this->makeUser('paciente');
++        $appointment = $this->makeAppointment($owner, $this->makeUser('doctor'));
++
++        $this->actingWithTwoFactor($attacker)->get("/miscitas/{$appointment->id}")->assertForbidden();
++
++        $denied = $this->securityEvents('appointment.access_denied');
++        $this->assertCount(1, $denied);
++        $this->assertSame('view', $denied[0]['ability']);
++        $this->assertSame($attacker->id, $denied[0]['user_id']);
++        $this->assertSame('denied', $denied[0]['outcome']);
++    }
++
++    public function test_paciente_no_puede_cancelar_cita_ajena(): void
++    {
++        $owner = $this->makeUser('paciente');
++        $attacker = $this->makeUser('paciente');
++        $appointment = $this->makeAppointment($owner, $this->makeUser('doctor'));
++
++        $this->actingWithTwoFactor($attacker)->post("/miscitas/{$appointment->id}/cancel")->assertForbidden();
++        $this->actingWithTwoFactor($attacker)->get("/miscitas/{$appointment->id}/cancel")->assertForbidden();
++
++        $this->assertSame('Reservada', $appointment->fresh()->status);
++    }
++
++    public function test_paciente_no_puede_confirmar_ni_su_propia_cita(): void
++    {
++        $patient = $this->makeUser('paciente');
++        $appointment = $this->makeAppointment($patient, $this->makeUser('doctor'));
++
++        $this->actingWithTwoFactor($patient)->post("/miscitas/{$appointment->id}/confirm")->assertForbidden();
++        $this->assertSame('Reservada', $appointment->fresh()->status);
++    }
++
++    public function test_solo_el_medico_asignado_confirma(): void
++    {
++        $doctor = $this->makeUser('doctor');
++        $otherDoctor = $this->makeUser('doctor');
++        $appointment = $this->makeAppointment($this->makeUser('paciente'), $doctor);
++
++        $this->actingWithTwoFactor($otherDoctor)->post("/miscitas/{$appointment->id}/confirm")->assertForbidden();
++        $this->assertSame('Reservada', $appointment->fresh()->status);
++
++        $this->actingWithTwoFactor($doctor)->post("/miscitas/{$appointment->id}/confirm")->assertRedirect('/miscitas');
++        $this->assertSame('Confirmada', $appointment->fresh()->status);
++        $this->assertCount(1, $this->securityEvents('appointment.confirmed'));
++    }
++
++    public function test_paciente_cancela_su_cita_y_queda_registrado(): void
++    {
++        $patient = $this->makeUser('paciente');
++        $appointment = $this->makeAppointment($patient, $this->makeUser('doctor'));
++
++        $this->actingWithTwoFactor($patient)->post("/miscitas/{$appointment->id}/cancel")->assertRedirect('/miscitas');
++
++        $this->assertSame('Cancelada', $appointment->fresh()->status);
++        $cancelled = $this->securityEvents('appointment.cancelled');
++        $this->assertCount(1, $cancelled);
++        $this->assertSame('Reservada', $cancelled[0]['previous_status']);
++    }
++
++    public function test_admin_puede_ver_cualquier_cita(): void
++    {
++        $admin = $this->makeUser('admin');
++        $appointment = $this->makeAppointment($this->makeUser('paciente'), $this->makeUser('doctor'));
++
++        $this->actingWithTwoFactor($admin)->get("/miscitas/{$appointment->id}")->assertOk();
++    }
++}
+diff --git a/tests/Feature/Security/AuthenticationLoggingTest.php b/tests/Feature/Security/AuthenticationLoggingTest.php
+new file mode 100644
+index 00000000..0cf59f60
+--- /dev/null
++++ b/tests/Feature/Security/AuthenticationLoggingTest.php
+@@ -0,0 +1,76 @@
++<?php
++
++namespace Tests\Feature\Security;
++
++/**
++ * H2 - Registro de eventos de autenticacion (OWASP A09).
++ */
++class AuthenticationLoggingTest extends SecurityTestCase
++{
++    public function test_login_fallido_se_registra_sin_la_contrasena(): void
++    {
++        $user = $this->makeUser('paciente', ['email' => 'ana@citame.test']);
++
++        $this->post('/login', ['email' => 'ana@citame.test', 'password' => 'ClaveIncorrecta#123'], ['REMOTE_ADDR' => '10.0.0.66']);
++
++        $failed = $this->securityEvents('auth.login.failed');
++        $this->assertCount(1, $failed);
++        $this->assertSame('ana@citame.test', $failed[0]['user']);
++        $this->assertSame('10.0.0.66', $failed[0]['srcip']);
++        $this->assertSame('failure', $failed[0]['outcome']);
++        $this->assertTrue($failed[0]['user_exists']);
++        $this->assertStringNotContainsString('ClaveIncorrecta', file_get_contents($this->securityLogPath()));
++    }
++
++    public function test_login_exitoso_se_registra(): void
++    {
++        $user = $this->makeUser('paciente', ['password' => bcrypt('Correcta#2026xyz')]);
++
++        $this->post('/login', ['email' => $user->email, 'password' => 'Correcta#2026xyz'])->assertRedirect('/home');
++
++        $success = $this->securityEvents('auth.login.success');
++        $this->assertCount(1, $success);
++        $this->assertSame($user->id, $success[0]['user_id']);
++        $this->assertSame('paciente', $success[0]['role']);
++    }
++
++    public function test_bloqueo_por_intentos_se_registra(): void
++    {
++        $this->makeUser('paciente', ['email' => 'victima@citame.test']);
++
++        for ($i = 0; $i < 6; $i++) {
++            $this->post('/login', ['email' => 'victima@citame.test', 'password' => "mala-{$i}"]);
++        }
++
++        $this->assertCount(5, $this->securityEvents('auth.login.failed'));
++        $this->assertNotEmpty($this->securityEvents('auth.lockout'));
++    }
++
++    public function test_cada_linea_es_json_valido_con_campos_minimos(): void
++    {
++        $this->post('/login', ['email' => 'nadie@citame.test', 'password' => 'x']);
++
++        foreach ($this->securityEvents() as $event) {
++            foreach (['timestamp', 'app', 'event', 'severity', 'outcome', 'srcip'] as $field) {
++                $this->assertArrayHasKey($field, $event);
++            }
++            $this->assertSame('citame', $event['app']);
++        }
++    }
++
++    public function test_cambios_de_usuarios_se_auditan_sin_valores(): void
++    {
++        $admin = $this->makeUser('admin');
++        $this->actingWithTwoFactor($admin);
++
++        $patient = $this->makeUser('paciente');
++        $patient->update(['password' => bcrypt('Otra#Clave2026')]);
++        $patient->delete();
++
++        $this->assertNotEmpty($this->securityEvents('admin.user.created'));
++        $changed = $this->securityEvents('admin.user.password_changed');
++        $this->assertNotEmpty($changed);
++        $this->assertStringNotContainsString('$2y$', json_encode($changed));
++        $this->assertNotEmpty($this->securityEvents('admin.user.deleted'));
++    }
++}
+diff --git a/tests/Feature/Security/ConfigurationTest.php b/tests/Feature/Security/ConfigurationTest.php
+new file mode 100644
+index 00000000..ada43423
+--- /dev/null
++++ b/tests/Feature/Security/ConfigurationTest.php
+@@ -0,0 +1,92 @@
++<?php
++
++namespace Tests\Feature\Security;
++
++use App\Models\User;
++use Database\Seeders\UsersTableSeeder;
++use Illuminate\Support\Facades\Hash;
++
++/**
++ * H3, H5 y H6 - credenciales iniciales, configuracion insegura y clave filtrada.
++ */
++class ConfigurationTest extends SecurityTestCase
++{
++    public function test_check_config_detecta_debug_y_root_en_produccion(): void
++    {
++        config([
++            'app.debug' => true,
++            'app.url' => 'http://citame.lab',
++            'database.connections.mysql.username' => 'root',
++            'database.connections.mysql.password' => '',
++        ]);
++
++        $this->artisan('security:check-config', ['--production' => true, '--connection' => 'mysql'])
++            ->expectsOutputToContain('APP_DEBUG=true')
++            ->expectsOutputToContain('root')
++            ->assertExitCode(1);
++
++        $this->assertNotEmpty($this->securityEvents('config.insecure'));
++    }
++
++    public function test_check_config_detecta_la_app_key_filtrada(): void
++    {
++        config(['app.key' => 'base64:SZ9GXm9sVMS2y1xRxzIk/F1xwJyY/ey5rFAECgQdZs0=']);
++
++        $this->artisan('security:check-config')
++            ->expectsOutputToContain('historial de Git')
++            ->assertExitCode(1);
++    }
++
++    public function test_check_config_pasa_con_configuracion_segura(): void
++    {
++        config([
++            'app.debug' => false,
++            'app.url' => 'https://citame.lab',
++            'session.secure' => true,
++            'database.connections.mysql.username' => 'citame_app',
++            'database.connections.mysql.password' => 'una-clave-larga',
++        ]);
++
++        $this->artisan('security:check-config', ['--production' => true, '--connection' => 'mysql'])->assertExitCode(0);
++    }
++
++    public function test_seeder_no_crea_cuentas_con_contrasena_predecible(): void
++    {
++        $this->seed(UsersTableSeeder::class);
++
++        foreach (config('security.legacy_seed_accounts') as $email) {
++            $this->assertDatabaseMissing('users', ['email' => $email]);
++        }
++
++        foreach (User::whereIn('role', ['admin', 'doctor', 'paciente'])->take(5)->get() as $user) {
++            $this->assertFalse(Hash::check($user->email, $user->password), "La contrasena de {$user->email} es su correo");
++        }
++    }
++
++    public function test_purga_cuentas_del_seeder_original(): void
++    {
++        $this->makeUser('admin', ['email' => 'ulloadeifheltsteven@gmail.com']);
++
++        $this->artisan('security:purge-seed-accounts', ['--force' => true])->assertExitCode(0);
++
++        $this->assertDatabaseMissing('users', ['email' => 'ulloadeifheltsteven@gmail.com']);
++    }
++
++    public function test_cabeceras_de_seguridad(): void
++    {
++        $this->get('/login')
++            ->assertHeader('X-Content-Type-Options', 'nosniff')
++            ->assertHeader('X-Frame-Options', 'DENY')
++            ->assertHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
++    }
++
++    public function test_politica_de_contrasenas_en_registro(): void
++    {
++        $this->post('/register', [
++            'name' => 'Paciente Nuevo',
++            'email' => 'nuevo@citame.test',
++            'password' => 'nuevo@citame.test',
++            'password_confirmation' => 'nuevo@citame.test',
++        ])->assertSessionHasErrors('password');
++    }
++}
+diff --git a/tests/Feature/Security/SecurityTestCase.php b/tests/Feature/Security/SecurityTestCase.php
+new file mode 100644
+index 00000000..9c9d5918
+--- /dev/null
++++ b/tests/Feature/Security/SecurityTestCase.php
+@@ -0,0 +1,62 @@
++<?php
++
++namespace Tests\Feature\Security;
++
++use App\Models\Appointment;
++use App\Models\User;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Support\Facades\DB;
++use Tests\Concerns\ReadsSecurityLog;
++use Tests\TestCase;
++
++abstract class SecurityTestCase extends TestCase
++{
++    use RefreshDatabase, ReadsSecurityLog;
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++        $this->resetSecurityLog();
++        DB::table('specialties')->insert(['id' => 1, 'name' => 'Medicina general', 'created_at' => now(), 'updated_at' => now()]);
++    }
++
++    protected function makeUser(string $role, array $attributes = []): User
++    {
++        return User::factory()->create(['role' => $role] + $attributes);
++    }
++
++    protected function makeAppointment(User $patient, User $doctor, string $status = 'Reservada'): Appointment
++    {
++        $appointment = new Appointment();
++        $appointment->forceFill([
++            'scheduled_date' => now()->addDay()->toDateString(),
++            'scheduled_time' => '09:00:00',
++            'type' => 'Consulta',
++            'description' => 'Dolor de cabeza persistente',
++            'doctor_id' => $doctor->id,
++            'patient_id' => $patient->id,
++            'specialty_id' => 1,
++            'status' => $status,
++        ])->save();
++
++        return $appointment;
++    }
++
++    /** Simula un admin o medico que ya paso el segundo factor. */
++    protected function actingWithTwoFactor(User $user): static
++    {
++        if ($user->requiresTwoFactor()) {
++            $user->forceFill([
++                'two_factor_secret' => 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
++                'two_factor_confirmed_at' => now(),
++            ])->save();
++        }
++
++        // Sesion limpia por usuario: AuthenticateSession invalida la sesion
++        // si cambia el usuario (o su contrasena) dentro de la misma sesion.
++        $this->flushSession();
++        $this->app['auth']->forgetGuards();
++
++        return $this->actingAs($user)->withSession(['two_factor_passed' => true]);
++    }
++}
+diff --git a/tests/Feature/Security/TwoFactorTest.php b/tests/Feature/Security/TwoFactorTest.php
+new file mode 100644
+index 00000000..d8521256
+--- /dev/null
++++ b/tests/Feature/Security/TwoFactorTest.php
+@@ -0,0 +1,57 @@
++<?php
++
++namespace Tests\Feature\Security;
++
++use PragmaRX\Google2FA\Google2FA;
++
++/**
++ * H3 - Segundo codigo al iniciar sesion para cuentas con mas permisos.
++ */
++class TwoFactorTest extends SecurityTestCase
++{
++    public function test_admin_sin_2fa_es_enviado_a_configurarlo(): void
++    {
++        $admin = $this->makeUser('admin');
++
++        $this->actingAs($admin)->get('/home')->assertRedirect(route('2fa.setup'));
++        $this->actingAs($admin)->get('/medicos')->assertRedirect(route('2fa.setup'));
++    }
++
++    public function test_admin_activa_2fa_con_codigo_valido(): void
++    {
++        $admin = $this->makeUser('admin');
++
++        $this->actingAs($admin)->get(route('2fa.setup'))->assertOk()->assertSee('<svg', false);
++        $secret = session('two_factor_pending_secret');
++        $code = (new Google2FA())->getCurrentOtp($secret);
++
++        $this->actingAs($admin)->post(route('2fa.enable'), ['code' => $code])->assertRedirect('/home');
++
++        $this->assertTrue($admin->fresh()->hasTwoFactorEnabled());
++        $this->assertNotSame($secret, $admin->fresh()->getRawOriginal('two_factor_secret'), 'El secreto debe guardarse cifrado');
++        $this->assertNotEmpty($this->securityEvents('auth.2fa.enabled'));
++    }
++
++    public function test_medico_con_2fa_debe_pasar_el_desafio(): void
++    {
++        $doctor = $this->makeUser('doctor');
++        $secret = (new Google2FA())->generateSecretKey(32);
++        $doctor->forceFill(['two_factor_secret' => $secret, 'two_factor_confirmed_at' => now()])->save();
++
++        $this->actingAs($doctor)->get('/horario')->assertRedirect(route('2fa.challenge'));
++
++        $this->actingAs($doctor)->post(route('2fa.verify'), ['code' => '000000']);
++        $this->assertNotEmpty($this->securityEvents('auth.2fa.failed'));
++
++        $code = (new Google2FA())->getCurrentOtp($secret);
++        $this->actingAs($doctor)->post(route('2fa.verify'), ['code' => $code])->assertRedirect('/home');
++        $this->assertTrue(session('two_factor_passed'));
++    }
++
++    public function test_paciente_no_necesita_2fa(): void
++    {
++        $patient = $this->makeUser('paciente');
++
++        $this->actingAs($patient)->get('/miscitas')->assertOk();
++    }
++}
+-- 
+2.43.0
+

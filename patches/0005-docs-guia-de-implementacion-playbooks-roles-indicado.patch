@@ -1,0 +1,612 @@
+From d15ecb1b01632a3c36bd88c7659122a981ae74d2 Mon Sep 17 00:00:00 2001
+From: Grupo 03 SecOps <grupo03@example.com>
+Date: Sat, 28 Nov 2026 12:09:10 -0500
+Subject: [PATCH 5/5] docs: guia de implementacion, playbooks, roles,
+ indicadores y practicas DevSecOps
+
+- security:contain-account para el Playbook 1
+- deploy.sh separa construccion y pruebas de produccion
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DJZBmeGkECjkGbvHvgoVZ9
+---
+ README.md                                    | 153 +++++++++++++------
+ app/Console/Commands/ContainAccount.php      |  48 ++++++
+ database/seeders/DemoLabSeeder.php           |   3 +-
+ docs/devsecops.md                            |  38 +++++
+ docs/hallazgos.md                            |  25 +++
+ docs/metricas.md                             |  18 +++
+ docs/playbooks/PB1-cuenta-robada.md          |  28 ++++
+ docs/playbooks/PB2-citas-ajenas.md           |  13 ++
+ docs/playbooks/PB3-falla-libreria.md         |  12 ++
+ docs/playbooks/respuesta-automatica.md       |  27 ++++
+ docs/roles.md                                |  17 +++
+ infra/citame-server/deploy.sh                |  37 +++--
+ tests/Feature/Security/ConfigurationTest.php |  13 ++
+ 13 files changed, 372 insertions(+), 60 deletions(-)
+ create mode 100644 app/Console/Commands/ContainAccount.php
+ create mode 100644 docs/devsecops.md
+ create mode 100644 docs/hallazgos.md
+ create mode 100644 docs/metricas.md
+ create mode 100644 docs/playbooks/PB1-cuenta-robada.md
+ create mode 100644 docs/playbooks/PB2-citas-ajenas.md
+ create mode 100644 docs/playbooks/PB3-falla-libreria.md
+ create mode 100644 docs/playbooks/respuesta-automatica.md
+ create mode 100644 docs/roles.md
+
+diff --git a/README.md b/README.md
+index 5b57e58d..2bb7f691 100644
+--- a/README.md
++++ b/README.md
+@@ -1,84 +1,145 @@
+-# CitaMe: Sistema de Gestión de Consultas Médicas
++# CitaMe SecOps
+ 
+-**CitaMe** es una solución técnica desarrollada en **Laravel 8** para la administración y agendamiento de citas en entornos de salud. El proyecto centraliza la interacción entre tres actores principales (Administradores, Médicos y Pacientes), garantizando la integridad de los datos y una navegación fluida. Este repositorio sirve como base práctica para el curso de desarrollo disponible en el canal **ReyTech**.
++Implementación de la propuesta del **Grupo 03 (DevOps, Universidad de Lima)** sobre [CitaMe](https://github.com/StevenU21/CitaMe), un sistema web de citas médicas en Laravel. El repositorio contiene la aplicación corregida y todo lo necesario para levantar el laboratorio en una laptop: dos máquinas virtuales, Wazuh con reglas propias, un pipeline DevSecOps, playbooks de respuesta y un script para simular los ataques en la exposición.
+ 
+----
++| Fase | Qué se implementó | Dónde |
++|---|---|---|
++| 1. Corregir y reforzar | H1, H3, H4, H5 y H6 corregidos; Laravel 12; HTTPS; MySQL solo local con permisos mínimos; SSH con llaves; firewall; 2FA para admin y médico | `app/`, `infra/citame-server/` |
++| 2. Registrar lo importante | H2: eventos de seguridad en JSON (quién, qué, desde qué IP, cuándo), sin contraseñas ni síntomas | `app/Support/SecurityLog.php` |
++| 3. Centralizar y vigilar | Wazuh todo en uno, agente con configuración centralizada, 26 reglas, avisos por correo, vigilancia de archivos | `infra/wazuh-server/` |
++| 4. Responder y aprender | Bloqueo automático de fuerza bruta y tráfico anormal, 3 playbooks, roles, indicadores | `docs/` |
++| DevSecOps | pre-commit, gitleaks, composer audit, Trivy, SBOM, PHPUnit, SonarQube, ZAP, puertas en el despliegue | `.github/workflows/`, `scripts/` |
+ 
+-### Arquitectura y Stack Tecnológico
++Detalle de cada hallazgo y cómo se comprueba: [`docs/hallazgos.md`](docs/hallazgos.md).
+ 
+-El sistema se basa en el patrón **Modelo-Vista-Controlador (MVC)**, implementando una lógica de negocio desacoplada para evitar controladores saturados y facilitar el mantenimiento.
++## Arquitectura del laboratorio
+ 
+-* **Framework Principal:** Laravel 8 (PHP).
+-* **Gestión de Datos:** MySQL con relaciones polimórficas para la entidad de usuarios.
+-* **Interfaz de Usuario:** Motores de plantilla Blade con integración de componentes para visualización de datos.
+-* **Seguridad:** Implementación de **Middlewares** para el control de acceso y protección de rutas según el nivel de privilegios.
++```
++ Laptop (192.168.56.1)                       red privada 192.168.56.0/24
++ ├─ navegador ──── https://citame.lab ─────► VM citame 192.168.56.10  (2 vCPU, 4 GB)
++ │                                            Apache (solo HTTPS) · PHP 8.3 · Laravel 12
++ │                                            MySQL (127.0.0.1) · UFW · agente Wazuh
++ │                                                     │ registros por 1514/TLS
++ │                                                     ▼          ▲ bloqueo de IP (firewall-drop)
++ └─ navegador ──── https://wazuh.lab ──────► VM wazuh  192.168.56.20  (4 vCPU, 8 GB)
++                                              manager (reglas) · indexer · dashboard · Postfix
++```
+ 
+----
++## Requisitos
+ 
+-### Bloque Funcional: Gestión de Roles y Permisos
++- Laptop con al menos 16 GB de RAM (el laboratorio usa 12 GB) y unos 80 GB libres en disco.
++- [VirtualBox 7](https://www.virtualbox.org/) y [Vagrant 2.4+](https://developer.hashicorp.com/vagrant/install). En Windows, si tienes Hyper-V o WSL2 activos, VirtualBox funciona más lento; VMware Workstation con el plugin `vagrant-vmware-desktop` también sirve.
++- Git. En Windows, clona con `git config --global core.autocrlf input` para que los scripts mantengan saltos de línea LF (el archivo `.gitattributes` ya lo fuerza).
++- Conexión a internet durante la instalación (paquetes de Ubuntu, Composer y Wazuh).
+ 
+-La plataforma utiliza un sistema de control de acceso basado en roles (**RBAC**) para segregar las funcionalidades:
++## Implementación paso a paso
+ 
+-* **Administradores:** Supervisión de la infraestructura, gestión de especialidades médicas y acceso a reportes de rendimiento global.
+-* **Doctores:** Control de agenda personal, gestión de estados de citas (aprobación o cancelación) y registro de pacientes en su base de datos privada.
+-* **Pacientes:** Proceso de reserva de citas basado en la disponibilidad real de los especialistas y seguimiento de su historial médico.
++### 1. Levantar el servidor de monitoreo (unos 15 minutos)
+ 
+----
++```bash
++cd infra
++vagrant up wazuh
++vagrant ssh wazuh -c "sudo grep -A1 \"'admin'\" /root/wazuh-passwords.txt"
++```
+ 
+-### Bloque Funcional: Lógica de Citas y Seguimiento
++Prueba las reglas antes de seguir. Debe terminar con `0 con falla`:
+ 
+-El núcleo del sistema gestiona el flujo completo de la consulta médica:
++```bash
++vagrant ssh wazuh -c "sudo bash /opt/citame-src/infra/wazuh-server/tests/run-logtest.sh"
++```
+ 
+-* **Agendamiento:** Selección por especialidad, profesional y horarios disponibles.
+-* **Información de Diagnóstico:** Inclusión de **Notas de Síntomas** por parte del paciente para optimizar el tiempo de consulta.
+-* **Análisis Estadístico:** Visualización de métricas mediante gráficos que permiten analizar la carga de trabajo por médico y el flujo de pacientes.
++### 2. Levantar CitaMe (unos 10 minutos)
+ 
+----
++```bash
++vagrant up citame
++vagrant ssh citame -c "sudo cat /root/citame-secrets.env"   # contraseña del admin inicial
++```
+ 
+-### Guía de Instalación y Despliegue Local
++El despliegue se detiene solo si falla `composer audit`, alguna prueba de seguridad o `security:check-config`.
+ 
+-Para configurar el entorno de desarrollo, ejecute los siguientes comandos en su terminal:
++### 3. Nombres en la laptop
+ 
+-1. **Obtención del Código y Dependencias:**
+-```bash
+-git clone https://github.com/StevenU21/CitaMe.git
+-cd CitaMe
+-composer install
++Agrega al archivo hosts (`C:\Windows\System32\drivers\etc\hosts` como administrador, o `/etc/hosts`):
+ 
++```
++192.168.56.10  citame.lab
++192.168.56.20  wazuh.lab
+ ```
+ 
++Abre `https://citame.lab`. El certificado es autofirmado, así que el navegador mostrará una advertencia que debes aceptar. Entra con `admin@citame.lab` y la contraseña del paso 2. Al ser administrador, te pedirá configurar el segundo factor: escanea el QR con Google Authenticator, Microsoft Authenticator o Aegis.
+ 
+-2. **Configuración del Entorno:**
+-Renombre el archivo de ejemplo y configure sus variables de conexión a la base de datos en el archivo `.env`.
+-```bash
+-cp .env.example .env
+-php artisan key:generate
++Abre `https://wazuh.lab` con el usuario `admin`. En **Agents** debe aparecer `citame` activo en el grupo `citame`.
++
++### 4. Datos para la demostración
+ 
++```bash
++vagrant ssh citame -c "cd /var/www/citame && sudo -u www-data DEMO_LAB=1 php artisan db:seed --class=DemoLabSeeder --force"
+ ```
+ 
++Guarda las contraseñas que se muestran y los IDs de las citas de la víctima.
+ 
+-3. **Migraciones y Datos de Prueba:**
+-Cree la estructura de tablas y cargue los registros iniciales (seeders) necesarios para probar los roles:
+-```bash
+-php artisan migrate --seed
++### 5. Simular los ataques (desde la laptop, en Git Bash o una terminal)
+ 
++```bash
++export ATTACKER_EMAIL=paciente.atacante@citame.lab ATTACKER_PASSWORD='<contraseña del paso 4>'
++export VICTIM_IDS="1 2 3 4 5 6"
++
++bash scripts/simulate-attacks.sh legacy      # regla 100112
++bash scripts/simulate-attacks.sh idor        # 100120 y 100121 (todas las respuestas en 403)
++bash scripts/simulate-attacks.sh exfil       # 100131
++bash scripts/simulate-attacks.sh web         # 100180
++bash scripts/simulate-attacks.sh suspicious  # 100109 y 100111
++bash scripts/simulate-attacks.sh brute       # 100110 y bloqueo de tu IP por 10 minutos
+ ```
+ 
++Para mostrar la vigilancia de archivos, modifica el `.env` y mira la alerta 100170:
+ 
+-4. **Ejecución:**
+-Inicie el servidor local y acceda a través de `http://localhost:8000`.
+ ```bash
+-php artisan serve
++vagrant ssh citame -c "echo '# prueba FIM' | sudo tee -a /var/www/citame/.env"
++```
++
++En el dashboard: **Threat Hunting**, con el filtro `rule.groups: citame`. Los avisos de nivel 10 o mayor llegan por correo. En el modo local se leen con `vagrant ssh wazuh -c "sudo mail -f /var/mail/vagrant"`. Para recibirlos en Gmail, ejecuta `MAIL_MODE=gmail GMAIL_USER=... GMAIL_APP_PASSWORD=... ALERT_EMAIL=... vagrant provision wazuh`.
++
++### 6. Pipeline DevSecOps
++
++Sube el repositorio a GitHub y sigue [`docs/devsecops.md`](docs/devsecops.md). Para trabajar en local: `composer install && composer run hooks:install && vendor/bin/phpunit`.
++
++## Operación
+ 
++| Necesito... | Documento |
++|---|---|
++| Responder a una cuenta robada | [`docs/playbooks/PB1-cuenta-robada.md`](docs/playbooks/PB1-cuenta-robada.md) |
++| Responder a accesos a citas ajenas | [`docs/playbooks/PB2-citas-ajenas.md`](docs/playbooks/PB2-citas-ajenas.md) |
++| Corregir una librería vulnerable | [`docs/playbooks/PB3-falla-libreria.md`](docs/playbooks/PB3-falla-libreria.md) |
++| Ver o quitar un bloqueo automático | [`docs/respuesta-automatica.md`](docs/respuesta-automatica.md) |
++| Saber quién hace qué | [`docs/roles.md`](docs/roles.md) |
++| Medir los indicadores | [`docs/metricas.md`](docs/metricas.md) |
++| Desplegar un cambio | `vagrant ssh citame -c "sudo bash /opt/citame-src/infra/citame-server/deploy.sh"` |
++
++Comandos de seguridad de la aplicación (en `/var/www/citame`, como `www-data`):
++
++```bash
++php artisan security:check-config                 # H5/H6: debug, usuario de BD, APP_KEY filtrada, HTTPS
++php artisan security:purge-seed-accounts --force  # H3: elimina las cuentas del seeder original
++php artisan security:contain-account <correo>     # Playbook 1: nueva contraseña, cierra sesiones, reinicia 2FA
+ ```
+ 
++## Formato del registro de seguridad
++
++Una línea JSON por evento en `storage/logs/security.log`:
++
++```json
++{"timestamp":"2026-11-28T12:40:01.123-05:00","app":"citame","event":"appointment.access_denied","severity":"warning","outcome":"denied","srcip":"192.168.56.1","user_id":54,"account":"paciente.atacante@citame.lab","role":"paciente","method":"GET","path":"/miscitas/3","ability":"view","appointment_id":3}
++```
+ 
++Eventos: `auth.login.success`, `auth.login.failed`, `auth.lockout`, `auth.logout`, `auth.password.reset`, `auth.2fa.*`, `appointment.created|viewed|cancelled|confirmed|access_denied`, `admin.user.created|updated|password_changed|deleted`, `config.insecure`, `security.*`.
+ 
+----
++## Limitaciones conocidas
+ 
+-### Enlaces de Referencia
++- Para el laboratorio el certificado es autofirmado y los respaldos se copian a la carpeta del proyecto en la laptop. En producción se usaría Let's Encrypt y un almacenamiento externo.
++- La Content Security Policy no está activa, porque la plantilla Argon carga recursos de CDN. Queda como mejora y ZAP la reporta como advertencia.
++- El instalador de Wazuh toma la última versión 4.x. Si se actualiza, el agente y el manager deben quedar en la misma versión (por eso los paquetes se congelan con `apt-mark hold`).
+ 
+-* **Curso Completo:** [Lista de reproducción en YouTube](https://www.google.com/search?q=https://www.youtube.com/watch%3Fv%3DXTwtZfxiIlg%26list%3DPLA2JPb2b8Fg50FoUoycL7czIvwci_uppd)
+-* **Canal del Autor:** [ReyTech en YouTube](https://www.youtube.com/@devReyTech)
++## Créditos
+ 
+----
++Aplicación original: Steven Ulloa ([StevenU21/CitaMe](https://github.com/StevenU21/CitaMe), licencia MIT). Propuesta SecOps: Grupo 03, curso de DevOps, Universidad de Lima.
+diff --git a/app/Console/Commands/ContainAccount.php b/app/Console/Commands/ContainAccount.php
+new file mode 100644
+index 00000000..b7ba52da
+--- /dev/null
++++ b/app/Console/Commands/ContainAccount.php
+@@ -0,0 +1,48 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Models\User;
++use App\Support\PasswordGenerator;
++use App\Support\SecurityLog;
++use Illuminate\Console\Command;
++
++/**
++ * Playbook 1 (cuenta robada), pasos 3 y 5: nueva contrasena, cierre de las
++ * otras sesiones (AuthenticateSession) y reinicio del segundo factor.
++ */
++class ContainAccount extends Command
++{
++    protected $signature = 'security:contain-account {email : Correo de la cuenta afectada}';
++
++    protected $description = 'Cambia la contrasena, invalida sesiones y reinicia el 2FA de una cuenta comprometida';
++
++    public function handle(): int
++    {
++        $user = User::where('email', $this->argument('email'))->first();
++
++        if (! $user) {
++            $this->error('No existe esa cuenta.');
++
++            return self::FAILURE;
++        }
++
++        $password = PasswordGenerator::make(16);
++        $user->forceFill([
++            'password' => bcrypt($password),
++            'remember_token' => null,
++            'two_factor_secret' => null,
++            'two_factor_confirmed_at' => null,
++        ])->save();
++
++        SecurityLog::warning('security.account_contained', [
++            'target_user_id' => $user->id,
++            'target_account' => $user->email,
++        ]);
++
++        $this->info("Cuenta contenida. Nueva contrasena temporal: {$password}");
++        $this->line('Las sesiones abiertas quedan invalidas. Si el rol usa 2FA, debera configurarlo de nuevo.');
++
++        return self::SUCCESS;
++    }
++}
+diff --git a/database/seeders/DemoLabSeeder.php b/database/seeders/DemoLabSeeder.php
+index 928e1b2c..baeea8b3 100644
+--- a/database/seeders/DemoLabSeeder.php
++++ b/database/seeders/DemoLabSeeder.php
+@@ -22,7 +22,8 @@ class DemoLabSeeder extends Seeder
+ {
+     public function run(): void
+     {
+-        if (app()->environment('production') && ! env('DEMO_LAB')) {
++        // getenv y no env(): con la configuracion en cache, env() devuelve null.
++        if (app()->environment('production') && ! getenv('DEMO_LAB')) {
+             $this->command?->error('DemoLabSeeder crea cuentas de prueba. En produccion requiere DEMO_LAB=1.');
+ 
+             return;
+diff --git a/docs/devsecops.md b/docs/devsecops.md
+new file mode 100644
+index 00000000..42d5355c
+--- /dev/null
++++ b/docs/devsecops.md
+@@ -0,0 +1,38 @@
++# Prácticas DevSecOps
++
++La propuesta original cubre la operación (SecOps). Para que haya concordancia con el ciclo de desarrollo, los mismos controles se aplican antes de que el código llegue al servidor: lo que Wazuh vigila en producción, el pipeline lo previene en cada cambio.
++
++```
++ commit ──► pre-commit ──► push / PR ──► pipeline ──────────────────────────► deploy.sh ──► producción ──► Wazuh
++            (.env, php -l,              secretos → SCA → pruebas → SAST → DAST    (3 puertas)              (detección
++             gitleaks)                  gitleaks   composer   PHPUnit  Sonar  ZAP                            y respuesta)
++                                                   audit,Trivy
++```
++
++| Práctica | Herramienta | Momento | Bloquea |
++|---|---|---|---|
++| Secretos fuera del repositorio | gitleaks (`.gitleaks.toml`) | pre-commit y pipeline | Sí |
++| Análisis de dependencias (SCA) | composer audit, Trivy, Dependabot | pipeline, semanal y en el despliegue | Sí (HIGH/CRITICAL) |
++| Inventario de software (SBOM) | Trivy CycloneDX | pipeline | No, se guarda como evidencia |
++| Pruebas de seguridad como regresión | PHPUnit (`tests/Feature/Security`) | pipeline y despliegue | Sí |
++| Análisis estático (SAST) | SonarQube (Quality Gate) | pipeline | Sí, si el Quality Gate falla |
++| Análisis dinámico (DAST) | OWASP ZAP baseline | pipeline | No, reporte para revisión |
++| Configuración segura | `security:check-config` | despliegue | Sí |
++| Infraestructura como código | Vagrantfile y scripts de `infra/` versionados | siempre | Revisión en PR |
++| Detección como código | `citame_rules.xml` + `tests/run-logtest.sh` | cada cambio de reglas | Sí, si falla una prueba |
++
++## Activarlo en GitHub
++
++1. Sube el repositorio a GitHub (puede ser privado).
++2. En **Settings > Branches**, protege `main`: exigir PR y marcar como obligatorios los checks `Secretos (gitleaks)`, `Dependencias (composer audit + Trivy)` y `Pruebas de seguridad (PHPUnit)`.
++3. Para SonarQube: crea el proyecto `citame-secops` en SonarCloud (gratis para repositorios públicos) o en tu SonarQube, agrega los secretos `SONAR_TOKEN` y `SONAR_HOST_URL`, y la variable `SONAR_ENABLED=true`.
++4. Activa **Dependabot alerts** y **Code scanning** en Settings > Security.
++
++## Sin GitHub, en la laptop
++
++```bash
++composer run hooks:install          # activa el pre-commit
++bash scripts/devsecops/scan-local.sh            # gitleaks, composer audit, Trivy, pruebas
++docker run -d --name sonarqube -p 9000:9000 sonarqube:community   # opcional, ~2 GB de RAM
++SONAR_TOKEN=... bash scripts/devsecops/scan-local.sh sonar
++```
+diff --git a/docs/hallazgos.md b/docs/hallazgos.md
+new file mode 100644
+index 00000000..2d5bac7a
+--- /dev/null
++++ b/docs/hallazgos.md
+@@ -0,0 +1,25 @@
++# Hallazgos y correcciones
++
++Cada hallazgo del Capítulo 3 tiene una corrección en el código o en la infraestructura y una forma de comprobarla. Las comprobaciones automáticas corren en el pipeline (`.github/workflows/devsecops.yml`) y en cada despliegue (`infra/citame-server/deploy.sh`).
++
++| N.° | Hallazgo | Corrección | Dónde | Cómo se comprueba |
++|---|---|---|---|---|
++| H1 | Acceso a citas ajenas (A01) | `AppointmentPolicy` en ver, cancelar y confirmar; todo acceso denegado se registra | `app/Policies/AppointmentPolicy.php`, `AppointmentController` | `AppointmentAuthorizationTest` (7 pruebas), reglas 100120 y 100121 |
++| H2 | Sin registro de eventos (A09) | Canal `security` en JSON: inicios de sesión, fallos, bloqueos, 2FA, acciones sobre citas, auditoría de usuarios | `app/Support/SecurityLog.php`, `app/Listeners`, `app/Observers` | `AuthenticationLoggingTest`, el agente Wazuh lee `storage/logs/security.log` |
++| H3 | Contraseñas predecibles (A07) | Seeder sin contraseñas predecibles, política de contraseñas (12+ caracteres), segundo factor TOTP para admin y médico, comando de purga | `database/seeders/UsersTableSeeder.php`, `TwoFactorController`, `security:purge-seed-accounts` | `ConfigurationTest`, `TwoFactorTest`, regla 100112 |
++| H4 | Laravel 8 sin soporte (A03) | Actualización a Laravel 12 sobre PHP 8.3; se quitaron dependencias sin uso; revisión semanal con composer audit, Trivy y Dependabot | `composer.json`, `.github/dependabot.yml` | Job `sca` del pipeline, puerta 1 de `deploy.sh` |
++| H5 | Configuración insegura (A02) | `.env.example` con `APP_DEBUG=false` y usuario `citame_app`; MySQL solo en localhost; comando `security:check-config` | `.env.example`, `infra/citame-server/mysql/` | `ConfigurationTest`, puerta 3 de `deploy.sh`, regla 100150 |
++| H6 | Clave en el historial (A02) | APP_KEY nueva en cada instalación; la clave publicada queda en una lista de rechazo; gitleaks en pre-commit y en el pipeline | `config/security.php`, `.gitleaks.toml`, `scripts/hooks/pre-commit` | Job `secrets` del pipeline, paso "APP_KEY filtrada" del job `tests` |
++
++## Hallazgos adicionales encontrados durante la implementación
++
++Al levantar la aplicación en Linux aparecieron dos fallas que el informe no menciona, ambas corregidas:
++
++1. Las rutas usaban `admin\` y `doctor\` en minúscula mientras las carpetas son `Admin` y `Doctor`. En Windows funciona, pero en Linux (sistema de archivos sensible a mayúsculas) los controladores no cargan.
++2. El menú del rol `paciente` buscaba `menu/paciente.blade.php`, pero el archivo se llamaba `pacient.blade.php`, por lo que la vista de los pacientes fallaba con error 500.
++
++Además, el CRUD de médicos y pacientes no validaba la contraseña ni que el correo fuera único. Ahora aplica la misma política de contraseñas.
++
++## H6: qué hacer con el historial de Git
++
++La clave publicada no se puede borrar del historial del repositorio original, porque es público y otras personas ya lo clonaron. Por eso la medida principal es **rotarla**: cada instalación genera una APP_KEY nueva (`php artisan key:generate`) y `security:check-config` rechaza la clave antigua. Si el grupo publica su propia copia y quiere limpiar el historial, puede hacerlo con `git filter-repo --path .env --invert-paths` y forzar el push; en ese caso hay que retirar la lista de commits permitidos de `.gitleaks.toml`.
+diff --git a/docs/metricas.md b/docs/metricas.md
+new file mode 100644
+index 00000000..a237d0b5
+--- /dev/null
++++ b/docs/metricas.md
+@@ -0,0 +1,18 @@
++# Indicadores y cómo medirlos
++
++| Indicador | Meta | Cómo se mide en el laboratorio |
++|---|---|---|
++| Hallazgos corregidos | 6 de 6 | Tabla de `docs/hallazgos.md` y pruebas en verde en el pipeline |
++| Partes del sistema vigiladas | Aplicación, servidor web, base de datos y sistema operativo | Dashboard de Wazuh > Agents > citame > Logs: deben aparecer `security.log`, `citame_access.log`, `mysql/error.log` y `auth.log` |
++| Acciones registradas | Inicios de sesión, fallos, bloqueos, cancelaciones y consultas de citas | Discover con el filtro `rule.groups: citame` |
++| Tiempo para detectar un ataque (MTTD) | Pocos minutos | Diferencia entre la hora del primer `auth.login.failed` y la alerta 100110; en el laboratorio es de segundos |
++| Tiempo para responder (MTTR) | Mismo día | Bloqueo automático: hora de la alerta 100110 contra la entrada en `/var/ossec/logs/active-responses.log` del agente. Casos manuales: tiempo registrado en el reporte del playbook |
++| Fallas conocidas en librerías | Revisión semanal, graves corregidas lo antes posible | Job semanal `sca` (lunes) y Dependabot; Wazuh > Vulnerability Detection para paquetes del sistema |
++| Falsos positivos | Bajan mes a mes | Revisión mensual: alertas cerradas como falso positivo sobre el total de alertas de nivel 10 o mayor |
++
++Consultas útiles en el Discover de Wazuh:
++
++- Fuerza bruta: `rule.id: (100109 or 100110 or 100104)`
++- Accesos a citas ajenas: `rule.id: (100120 or 100121)`
++- Todo lo que hizo una cuenta: `data.account: "paciente.atacante@citame.lab"`
++- Todo lo que hizo una IP: `data.srcip: "192.168.56.1"`
+diff --git a/docs/playbooks/PB1-cuenta-robada.md b/docs/playbooks/PB1-cuenta-robada.md
+new file mode 100644
+index 00000000..94ab3ba1
+--- /dev/null
++++ b/docs/playbooks/PB1-cuenta-robada.md
+@@ -0,0 +1,28 @@
++# Playbook 1: Cuenta robada
++
++**Se activa con:** regla 100111 (ingreso después de varios fallos), 100108 (5 códigos 2FA incorrectos) o 100112 (cuenta inicial del script), o un aviso del Administrador de CitaMe.
++**Severidad:** alta. **Objetivo:** contener el mismo día.
++
++| Paso | Acción | Quién | Cómo |
++|---|---|---|---|
++| 1 | Confirmar en el panel que la dirección no es conocida y que sí hubo un ingreso | Analista | Discover: `data.account: "<correo>"` y `data.srcip: "<ip>"`; buscar `auth.login.success` |
++| 2 | Bloquear la dirección | Administrador del sistema | En el servidor CitaMe: `sudo ufw insert 1 deny from <ip>` |
++| 3 | Desactivar la cuenta y cerrar sus sesiones | Administrador del sistema | En el servidor CitaMe: `cd /var/www/citame && sudo -u www-data php artisan security:contain-account <correo>`. Cambia la contraseña, invalida las sesiones abiertas y reinicia el 2FA |
++| 4 | Revisar qué citas y datos vio la persona | Analista | Discover: `data.user_id: <id> and data.event: appointment.*` desde la hora del ingreso |
++| 5 | Entregar la contraseña temporal y avisar al dueño de la cuenta | Administrador de CitaMe | Usar la contraseña que mostró el paso 3, por un canal distinto al correo. Si es admin o médico, configura el 2FA otra vez en su próximo ingreso |
++| 6 | Si se vieron datos de salud, avisar al responsable de datos personales | Analista | Adjuntar la lista de `appointment_id` del paso 4 |
++| 7 | Anotar lo ocurrido y mejorar las reglas | Responsable de seguridad | Completar el reporte de incidente (abajo) y revisarlo en la reunión mensual |
++
++## Reporte de incidente
++
++```
++Fecha y hora de la alerta:
++Regla que disparó:
++Cuenta afectada / IP de origen:
++¿Hubo ingreso real? (sí/no):
++Citas consultadas (ids):
++¿Hubo datos de salud expuestos? (sí/no) / Aviso a datos personales (hora):
++Hora de contención:
++Causa raíz:
++Mejora propuesta (regla, control o capacitación):
++```
+diff --git a/docs/playbooks/PB2-citas-ajenas.md b/docs/playbooks/PB2-citas-ajenas.md
+new file mode 100644
+index 00000000..2963424e
+--- /dev/null
++++ b/docs/playbooks/PB2-citas-ajenas.md
+@@ -0,0 +1,13 @@
++# Playbook 2: Intento de acceso a citas ajenas
++
++**Se activa con:** regla 100120 (un intento) o 100121 (5 o más en 5 minutos), y 100131 (consulta excesiva de citas).
++**Severidad:** media; alta si es 100121 o 100131.
++
++| Paso | Acción | Quién | Cómo |
++|---|---|---|---|
++| 1 | Revisar qué usuario intentó acceder y a cuántas citas | Analista | Discover: `rule.id: 100120 and data.user_id: <id>`; contar los `appointment_id` distintos |
++| 2 | Confirmar que el sistema rechazó el acceso | Analista | Cada evento tiene `outcome: denied`. En Apache, las mismas URL deben tener código 403 en `citame_access.log` |
++| 3 | Si fueron muchos intentos, desactivar la cuenta temporalmente y contactar al usuario | Administrador del sistema / Administrador de CitaMe | Cambiar la contraseña de la cuenta y llamar al paciente para confirmar si fue él |
++| 4 | Si se descubre que sí se vieron datos, seguir los pasos 4 a 7 del Playbook 1 | Analista | Buscar `appointment.viewed` del mismo usuario con `appointment_id` que no le pertenecen. Desde la corrección H1 no debería ocurrir; si ocurre, es una regresión y se abre un incidente de código |
++
++Para la regla 100131 (consulta excesiva) la cuenta sí tenía permiso sobre las citas, así que se revisa si el volumen es normal para ese rol: un médico revisando su agenda del día no es lo mismo que un paciente abriendo decenas de citas en segundos.
+diff --git a/docs/playbooks/PB3-falla-libreria.md b/docs/playbooks/PB3-falla-libreria.md
+new file mode 100644
+index 00000000..13482dcc
+--- /dev/null
++++ b/docs/playbooks/PB3-falla-libreria.md
+@@ -0,0 +1,12 @@
++# Playbook 3: Falla grave en una librería
++
++**Se activa con:** el job `sca` del pipeline falla (composer audit o Trivy con severidad HIGH o CRITICAL), un PR de Dependabot marcado como seguridad, o una alerta de Vulnerability Detection en Wazuh.
++
++| Paso | Acción | Quién | Cómo |
++|---|---|---|---|
++| 1 | Trivy o composer audit encuentra una falla grave en una librería que usa CitaMe | Pipeline | Reporte en GitHub > Security > Code scanning y en el artefacto `sbom` |
++| 2 | Revisar si esa parte de la librería se usa en el sistema | Desarrollador | Leer el aviso (CVE/GHSA) y buscar la función afectada en `app/`. Si no se usa y no hay versión corregida, registrar la excepción en `.trivyignore` con justificación y fecha de revisión |
++| 3 | Actualizar la librería y probar que todo siga funcionando | Desarrollador | `composer update <paquete> --with-dependencies` y `vendor/bin/phpunit` |
++| 4 | Subir el cambio y volver a revisar para confirmar que la falla ya no está | Desarrollador | Abrir PR; el pipeline debe quedar en verde. Desplegar con `sudo bash /opt/citame-src/infra/citame-server/deploy.sh` (vuelve a ejecutar composer audit antes de publicar) |
++
++Plazos de referencia: crítica en 48 horas, alta en 7 días, media en la siguiente revisión semanal.
+diff --git a/docs/playbooks/respuesta-automatica.md b/docs/playbooks/respuesta-automatica.md
+new file mode 100644
+index 00000000..691d0b65
+--- /dev/null
++++ b/docs/playbooks/respuesta-automatica.md
+@@ -0,0 +1,27 @@
++# Respuesta automática (bloqueo de IP)
++
++Wazuh bloquea por 10 minutos, con `firewall-drop` en el servidor CitaMe, la IP que dispara alguna de estas reglas:
++
++| Regla | Caso |
++|---|---|
++| 100110 | 10 inicios de sesión fallidos en 2 minutos |
++| 100104 | 3 bloqueos de Laravel en 10 minutos |
++| 100181 | 300 peticiones en 1 minuto |
++
++Solo estos casos se automatizan porque son claros y su efecto es temporal. Las situaciones que pueden afectar la atención de pacientes (citas ajenas, consulta excesiva, ingreso sospechoso) las decide una persona con los playbooks 1 y 2.
++
++**Ver qué está bloqueado** (servidor CitaMe):
++
++```bash
++sudo iptables -S | grep DROP
++sudo tail /var/ossec/logs/active-responses.log
++```
++
++**Desbloquear antes de tiempo** (por ejemplo, un falso positivo con la IP de la recepción):
++
++```bash
++sudo iptables -D INPUT -s <ip> -j DROP
++sudo iptables -D FORWARD -s <ip> -j DROP
++```
++
++Si una IP legítima se bloquea seguido, se agrega a `<white_list>` en `infra/wazuh-server/ossec-citame.conf` y se vuelve a ejecutar `install.sh` en el servidor Wazuh.
+diff --git a/docs/roles.md b/docs/roles.md
+new file mode 100644
+index 00000000..690eb77b
+--- /dev/null
++++ b/docs/roles.md
+@@ -0,0 +1,17 @@
++# Roles y responsabilidades
++
++En una clínica pequeña una misma persona puede cumplir más de un rol. La tabla indica quién **R**ealiza la tarea, quién **A**prueba, a quién se **C**onsulta y a quién se **I**nforma.
++
++| Actividad | Responsable de seguridad | Administrador del sistema | Desarrollador | Analista de seguridad | Responsable de datos personales | Administrador de CitaMe |
++|---|---|---|---|---|---|---|
++| Definir y aprobar reglas de Wazuh | A | C | C | R | I | |
++| Instalar y mantener Wazuh y los servidores | I | R | | C | | |
++| Corregir hallazgos y actualizar librerías | A | C | R | C | | |
++| Revisar alertas y clasificarlas (real o falso positivo) | I | C | | R | | |
++| Ejecutar Playbook 1 (cuenta robada) | A | R | | R | C | C |
++| Ejecutar Playbook 2 (citas ajenas) | A | R | | R | C | C |
++| Ejecutar Playbook 3 (falla en librería) | A | C | R | I | | |
++| Evaluar impacto en datos de salud (Ley N.° 29733) | C | | | C | R | |
++| Respaldos diarios y prueba de restauración mensual | I | R | | | I | |
++| Revisión mensual de indicadores y reglas | R | C | C | R | I | |
++| Simulacro trimestral | A | R | R | R | C | C |
+diff --git a/infra/citame-server/deploy.sh b/infra/citame-server/deploy.sh
+index 6e456534..6fa04e79 100755
+--- a/infra/citame-server/deploy.sh
++++ b/infra/citame-server/deploy.sh
+@@ -19,25 +19,34 @@ SECRETS_FILE="${SECRETS_FILE:-/root/citame-secrets.env}"
+ source "$SECRETS_FILE"
+ export COMPOSER_ALLOW_SUPERUSER=1
+ 
+-echo "[deploy] Copiando codigo a ${CITAME_DIR}"
+-mkdir -p "$CITAME_DIR"
+-rsync -a --delete \
+-  --exclude .git --exclude vendor --exclude node_modules --exclude .env \
+-  --exclude 'storage/logs/*' --exclude 'storage/framework/sessions/*' \
+-  --exclude 'storage/framework/cache/*' --exclude 'storage/framework/views/*' \
+-  --exclude 'bootstrap/cache/*.php' --exclude infra --exclude build \
+-  "$CITAME_SRC"/ "$CITAME_DIR"/
+-cd "$CITAME_DIR"
++BUILD_DIR="$(mktemp -d /tmp/citame-build.XXXXXX)"
++trap 'rm -rf "$BUILD_DIR"' EXIT
++RSYNC_EXCLUDES=(--exclude .git --exclude vendor --exclude node_modules --exclude .env
++  --exclude 'storage/logs/*' --exclude 'storage/framework/sessions/*'
++  --exclude 'storage/framework/cache/*' --exclude 'storage/framework/views/*'
++  --exclude 'bootstrap/cache/*.php' --exclude infra --exclude build --exclude backups)
+ 
+-echo "[deploy] Dependencias y puerta 1: composer audit"
+-composer install --no-interaction --prefer-dist --no-progress --optimize-autoloader
++# Etapa de construccion: copia limpia, sin .env ni cache, separada de produccion.
++# Asi las pruebas nunca tocan la base de datos real.
++echo "[deploy] Construyendo en ${BUILD_DIR}"
++rsync -a "${RSYNC_EXCLUDES[@]}" "$CITAME_SRC"/ "$BUILD_DIR"/
++cd "$BUILD_DIR"
++composer install --no-interaction --prefer-dist --no-progress
++
++echo "[deploy] Puerta 1: composer audit"
+ composer audit --locked --no-dev
+ 
+ echo "[deploy] Puerta 2: pruebas de seguridad"
+-php artisan test --compact
++vendor/bin/phpunit --no-progress
+ 
+-echo "[deploy] Dejando solo dependencias de produccion"
++# Etapa de publicacion
++echo "[deploy] Publicando en ${CITAME_DIR}"
++mkdir -p "$CITAME_DIR"
++rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$BUILD_DIR"/ "$CITAME_DIR"/
++cd "$CITAME_DIR"
+ composer install --no-interaction --prefer-dist --no-progress --no-dev --optimize-autoloader
++# La cache de configuracion anterior impediria usar el usuario de migraciones
++php artisan config:clear >/dev/null
+ 
+ if [[ ! -f .env ]]; then
+   echo "[deploy] Creando .env seguro con una APP_KEY nueva (H6: nunca reutilizar la del historial)"
+@@ -71,6 +80,8 @@ fi
+ # H3 en bases que vienen del sistema original
+ DB_USERNAME=citame_migrator DB_PASSWORD="$DB_MIGRATOR_PASSWORD" php artisan security:purge-seed-accounts --force
+ 
++chown -R www-data:www-data storage bootstrap/cache
++
+ echo "[deploy] Puerta 3: configuracion de seguridad"
+ sudo -u www-data php artisan security:check-config
+ 
+diff --git a/tests/Feature/Security/ConfigurationTest.php b/tests/Feature/Security/ConfigurationTest.php
+index ada43423..7f3c7aea 100644
+--- a/tests/Feature/Security/ConfigurationTest.php
++++ b/tests/Feature/Security/ConfigurationTest.php
+@@ -89,4 +89,17 @@ public function test_politica_de_contrasenas_en_registro(): void
+             'password_confirmation' => 'nuevo@citame.test',
+         ])->assertSessionHasErrors('password');
+     }
++
++    public function test_contener_cuenta_cambia_clave_y_reinicia_2fa(): void
++    {
++        $doctor = $this->makeUser('doctor', ['password' => bcrypt('Vieja#Clave2026')]);
++        $doctor->forceFill(['two_factor_secret' => 'JBSWY3DPEHPK3PXP', 'two_factor_confirmed_at' => now()])->save();
++
++        $this->artisan('security:contain-account', ['email' => $doctor->email])->assertExitCode(0);
++
++        $doctor->refresh();
++        $this->assertFalse(Hash::check('Vieja#Clave2026', $doctor->password));
++        $this->assertFalse($doctor->hasTwoFactorEnabled());
++        $this->assertNotEmpty($this->securityEvents('security.account_contained'));
++    }
+ }
+-- 
+2.43.0
+

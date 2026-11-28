@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Hook pre-commit de CitaMe: evita subir secretos y codigo PHP roto.
+# Instalar con: composer run hooks:install   (o: git config core.hooksPath scripts/hooks)
+set -euo pipefail
+
+staged=$(git diff --cached --name-only --diff-filter=ACM)
+
+# 1. Nunca subir archivos .env reales
+if echo "$staged" | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$' >/dev/null; then
+  echo "[pre-commit] Bloqueado: estas intentando subir un archivo .env" >&2
+  exit 1
+fi
+
+# 2. Sintaxis PHP de los archivos modificados
+for f in $(echo "$staged" | grep -E '\.php$' || true); do
+  php -l "$f" >/dev/null || { echo "[pre-commit] Error de sintaxis en $f" >&2; exit 1; }
+done
+
+# 3. Secretos en lo que se va a commitear (gitleaks local o en Docker)
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --config .gitleaks.toml --redact
+elif command -v docker >/dev/null 2>&1; then
+  docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:latest protect --staged --source /repo --config /repo/.gitleaks.toml --redact
+else
+  echo "[pre-commit] Aviso: instala gitleaks o Docker para revisar secretos" >&2
+fi
