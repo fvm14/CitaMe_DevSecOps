@@ -68,7 +68,7 @@ jobs:
       - name: composer audit (bloquea si hay advisories)
         run: composer audit --locked --no-dev --format=table
       - name: Trivy (vulnerabilidades, secretos, configuracion)
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 (fijado por SHA)
         with:
           scan-type: fs
           scan-ref: .
@@ -84,7 +84,7 @@ jobs:
           sarif_file: trivy.sarif
           category: trivy
       - name: SBOM CycloneDX (inventario de librerias)
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 (fijado por SHA)
         with:
           scan-type: fs
           scan-ref: .
@@ -165,7 +165,7 @@ jobs:
         run: |
           composer install --no-interaction --prefer-dist --no-progress
           cp .env.example .env
-          sed -i 's/^APP_ENV=.*/APP_ENV=local/; s/^DB_CONNECTION=.*/DB_CONNECTION=sqlite/; s#^DB_DATABASE=.*#DB_DATABASE='"$PWD"'/database/ci.sqlite#; s#^SECURITY_LOG_PATH=.*#SECURITY_LOG_PATH='"$PWD"'/storage/logs/security.log#; s#^APP_URL=.*#APP_URL=http://localhost:8000#; s/^SESSION_SECURE_COOKIE=.*/SESSION_SECURE_COOKIE=false/'
+          sed -i 's/^APP_ENV=.*/APP_ENV=local/; s/^DB_CONNECTION=.*/DB_CONNECTION=sqlite/; s#^DB_DATABASE=.*#DB_DATABASE='"$PWD"'/database/ci.sqlite#; s#^SECURITY_LOG_PATH=.*#SECURITY_LOG_PATH='"$PWD"'/storage/logs/security.log#; s#^APP_URL=.*#APP_URL=http://localhost:8000#; s/^SESSION_SECURE_COOKIE=.*/SESSION_SECURE_COOKIE=false/' .env
           touch database/ci.sqlite
           php artisan key:generate --force
           php artisan migrate --seed --force
