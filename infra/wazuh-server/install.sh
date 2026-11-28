@@ -17,6 +17,7 @@
 # Es idempotente: si Wazuh ya esta instalado, solo actualiza reglas y configuracion.
 # =============================================================================
 set -euo pipefail
+timedatectl set-timezone "${LAB_TIMEZONE:-America/Lima}" || true
 
 
 CITAME_SRC="${CITAME_SRC:-/opt/citame-src}"

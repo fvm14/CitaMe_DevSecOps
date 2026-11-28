@@ -20,6 +20,7 @@
 # Es idempotente: se puede volver a ejecutar sin romper nada.
 # =============================================================================
 set -euo pipefail
+timedatectl set-timezone "${LAB_TIMEZONE:-America/Lima}" || true
 
 CITAME_SRC="${CITAME_SRC:-/opt/citame-src}"
 CITAME_DIR="/var/www/citame"
