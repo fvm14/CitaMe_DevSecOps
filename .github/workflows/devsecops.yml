@@ -44,7 +44,7 @@ jobs:
           docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:latest \
             detect --source /repo --config /repo/.gitleaks.toml \
             --redact --report-format sarif --report-path /repo/gitleaks.sarif --exit-code 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: gitleaks-report
@@ -91,7 +91,7 @@ jobs:
           format: cyclonedx
           output: sbom.cdx.json
           exit-code: "0"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: sbom.cdx.json
@@ -118,7 +118,7 @@ jobs:
         run: |
           APP_KEY='base64:SZ9GXm9sVMS2y1xRxzIk/F1xwJyY/ey5rFAECgQdZs0=' DB_CONNECTION=sqlite DB_DATABASE=:memory: \
             php artisan security:check-config && exit 1 || echo "OK: la clave filtrada fue rechazada"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: test-reports
           path: build/
